@@ -116,9 +116,36 @@ GCC_PREPROCESSOR_DEFINITIONS: WINIOS_HAVE_WIMLIB=1
 WinPE 跑完 `bcdboot` 会把引导写回 `disk0`，之后 App 里点「切回主盘启动」即可——
 这一步故意做成手动，避免装到一半反复重启循环。
 
-## 5. 已知边界
+## 5. 直板机适配（非折叠 iPhone）
+
+上游只按 iPhone Duo 的「上半屏显示 + 下半屏键盘底座」设计，直板机没有铰链、也没有第二块屏，
+所以单独开了一条 `slab` 路径，判定逻辑在 `ios/Sources/DeviceProfile.swift`：
+
+| 维度 | 折叠机（Duo） | 直板机 |
+|---|---|---|
+| 布局 | 铰链 30°–166° 时走 `surfaceLaptopClamshellLayout` | 永远 `surfaceStudioOpenLayout` 全屏 |
+| 键盘 | 下半屏常驻 `LaptopDeckView`（含玻璃触控板） | 底部悬浮条召唤紧凑 QWERTY（`SlabKeyboardView`，202pt 高） |
+| 指针 | 触控板相对移动 + 双击吸附 | 屏幕直接当触摸屏（`MetalDisplayView` 已做 aspect-fit 归一化），不做触控板 |
+| 方向 | 进入笔记本姿态锁竖屏 | 启动即锁横屏（430pt 竖屏跑 Windows 不可用） |
+| 客户机内存 | 4.6GB | 6GB→2.5GB，8GB→3.5GB（物理内存留一半），4GB→1.5GB |
+| vCPU | 4 | 客户机 ≤3GB 时降为 2 |
+
+判定方式：铰链状态只要上报过一次非 0 就永久写入 `UserDefaults("winios.hasHinge")`，之后都按折叠机处理；
+直板机永远收不到回调，因此默认走 slab。iPad（`userInterfaceIdiom == .pad`）不参与这套，仍走全屏工作室布局。
+
+内存上限由 Swift 计算后通过 `winios_set_guest_ram_ceiling()` 下发给 C，`prealloc_ledger_exempt_ram()`
+在候选表 `{4608,4096,3584,3072,2560,2048,1536}` 里同时受「物理内存 - 2560MB」和该上限双重约束，
+避免 8GB 机型硬拉 4.6GB 客户机被 jetsam 直接杀掉。
+
+直板机上的操作入口：
+
+- 底部胶囊：`Esc` / `Tab` / `Win` / `Ctrl+Alt+Del` / `旋转` / `键盘`
+- 键盘内：粘滞 `Ctrl` `Alt` `Win`（点一下常亮，再点取消）、单次 `Shift`、方向键、`Del`
+- 旋转按钮走 `SceneOrientationController.rotateDeckOrientation()`，系统方向锁打开时也能转
+
+## 6. 已知边界
 
 - **首次装机 40–70 分钟**，屏幕别锁（App 已 `isIdleTimerDisabled`），切后台超过 30s 会被系统挂起。
-- **内存**：客户机 RAM 取 `os_proc_available_memory()` 与机型物理内存的较小档位（4608 / 4096 / 3584 / 3072 / 2560 / 2048 MiB），JIT 区 384MiB。12GB 的 Duo 能跑 4.5GB，8GB 的 Pro 大概 3GB。
+- **内存**：客户机 RAM 取 `os_proc_available_memory()` 与机型物理内存的较小档位（4608 / 4096 / 3584 / 3072 / 2560 / 2048 / 1536 MiB），JIT 区 384MiB。12GB 的 Duo 能跑 4.5GB；8GB 直板机封顶 3.5GB，6GB 封顶 2.5GB。低于 3GB 客户机时 vCPU 自动降到 2。
 - **JIT 工具跨版本易碎**：StikDebug 依赖具体 iOS 的调试接口，系统升级可能失效，失效时 App 只显示「Waiting for debugger」，VM 不会启动也不会崩。
 - **镜像授权**：仓库不附带任何 Windows 镜像。自己买授权、自己下载 ISO。

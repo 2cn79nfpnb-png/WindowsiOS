@@ -87,17 +87,30 @@ static uint64_t g_guest_ram_bytes;
 static atomic_bool g_jit_live;
 static char g_status[256] = "Not initialized";
 
+/* Swift 侧 DeviceProfile 用物理内存算出的上限，避免两边各一套规则 */
+static uint64_t g_ram_ceiling_mb = 0;
+
+void winios_set_guest_ram_ceiling(uint64_t mb) {
+    g_ram_ceiling_mb = mb;
+}
+
+uint64_t winios_guest_ram_ceiling(void) {
+    return g_ram_ceiling_mb;
+}
+
 static void prealloc_ledger_exempt_ram(void) {
     if (g_guest_ram) return;
     uint64_t phys_mem = 0;
     size_t len = sizeof phys_mem;
     sysctlbyname("hw.memsize", &phys_mem, &len, NULL, 0);
     uint64_t phys_mb = phys_mem >> 20;
-    /* Size Guest RAM to fit comfortably within iOS 36-bit user VA ceiling alongside TXM JIT RX/RW + JIT tables */
-    static const uint64_t candidates_mb[] = {4608, 4096, 3584, 3072, 2560, 2048};
+    /* Size Guest RAM to fit comfortably within iOS 36-bit user VA ceiling alongside TXM JIT RX/RW + JIT tables.
+       直板机（6GB/8GB）上 4608MB 客户机 + 384MB JIT 会直接把前台顶到 jetsam，故按上限裁剪。 */
+    static const uint64_t candidates_mb[] = {4608, 4096, 3584, 3072, 2560, 2048, 1536};
     for (size_t i = 0; i < sizeof(candidates_mb) / sizeof(candidates_mb[0]); i++) {
         uint64_t mb = candidates_mb[i];
         if (phys_mb > 0 && mb + 2560 > phys_mb) continue;
+        if (g_ram_ceiling_mb && mb > g_ram_ceiling_mb) continue;
         uint8_t *p = hv_alloc_no_footprint(mb << 20);
         if (p) {
             g_guest_ram = p;

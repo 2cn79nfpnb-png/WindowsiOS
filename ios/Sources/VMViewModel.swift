@@ -190,6 +190,8 @@ final class VMViewModel: ObservableObject {
     }
 
     func updateHinge(statusRaw: Int, angleDegrees: Double?, viewportSize: CGSize) {
+        // 任何一次非 0 上报都说明是真折叠机，永久记住（直板机永远收不到回调）
+        DeviceProfile.shared.noteHinge(statusRaw: statusRaw)
         let wasPartiallyOpen = (hingeStatusRaw == 2)
         hingeStatusRaw = statusRaw
         hingeAngleDegrees = angleDegrees

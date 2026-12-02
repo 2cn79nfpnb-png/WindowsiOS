@@ -393,6 +393,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         else if (availMB <= 1800) ramMB = 2048;
     }
 
+    /* 直板机（6/8GB）上按物理内存夹一层上限，避免 4.6GB 客户机把前台顶进 jetsam */
+    uint64_t ramCeiling = winios_guest_ram_ceiling();
+    if (ramCeiling > 0 && ramMB > ramCeiling) ramMB = ramCeiling;
+
     NSString *sharedDir = [[self documentsPath] stringByAppendingPathComponent:@"Shared"];
     [[NSFileManager defaultManager] createDirectoryAtPath:sharedDir withIntermediateDirectories:YES attributes:nil error:nil];
     /* Keep AF_UNIX sun_path well under Darwin's 104-byte limit (~82 bytes vs 106 bytes) */
@@ -405,7 +409,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
 
     _configuredRamMB = ramMB;
-    _configuredCPUs = 4;
+    /* 小内存直板机（<=3GB 客户机）留给翻译缓存的余量太薄，4 个 vCPU 反而更容易被 jetsam 收掉 */
+    _configuredCPUs = (ramMB <= 3072) ? 2 : 4;
 
     HvWinVmConfig cfg = {
         .code_fd = codePath.fileSystemRepresentation,

@@ -117,6 +117,13 @@ enum SceneOrientationController {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
     }
 
+    /// 直板机：锁横屏。Windows 桌面在 430pt 竖屏宽下没法用，横屏 932×430 才是正常比例。
+    static func lockLandscape() {
+        guard let scene = activeWindowScene() else { return }
+        currentPreferred = .landscapeRight
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
+    }
+
     /// Cycles scene orientation 90°/180° even when system Orientation Lock is active.
     static func rotateDeckOrientation() {
         guard let scene = activeWindowScene() else { return }

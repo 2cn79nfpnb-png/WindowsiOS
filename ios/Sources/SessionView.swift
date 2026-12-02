@@ -9,7 +9,9 @@ struct SessionView: View {
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let laptopActive = vm.isLaptopLayoutActive(for: size)
+            let slab = DeviceProfile.shared.isSlabPhone
+            // 直板机没有铰链、下半屏也塞不下键盘底座：永远走全屏 + 浮动操作层
+            let laptopActive = !slab && vm.isLaptopLayoutActive(for: size)
 
             ZStack {
                 Color(red: 0.02, green: 0.025, blue: 0.04).ignoresSafeArea()
@@ -26,6 +28,11 @@ struct SessionView: View {
                         .transition(.opacity)
                 } else {
                     surfaceStudioOpenLayout(geo: geo)
+                        .transition(.opacity)
+                }
+
+                if slab {
+                    SlabControlsView(vm: vm)
                         .transition(.opacity)
                 }
 
@@ -54,6 +61,12 @@ struct SessionView: View {
             }
         }
         .ignoresSafeArea()
+        .onAppear {
+            // 直板机把系统方向锁在横屏：竖屏 430pt 宽跑 Windows 桌面几乎不可用
+            if DeviceProfile.shared.isSlabPhone {
+                SceneOrientationController.lockLandscape()
+            }
+        }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
