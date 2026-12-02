@@ -67,6 +67,7 @@ targets:
           - $(PROJECT_DIR)/../devices
           - $(PROJECT_DIR)/deps/include
           - $(PROJECT_DIR)/Sources/Native
+          - $(PROJECT_DIR)/Sources/Provision
         LIBRARY_SEARCH_PATHS:
           - $(inherited)
           - $(PROJECT_DIR)/../build/ios

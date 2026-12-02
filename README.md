@@ -60,6 +60,7 @@ This fork (`phone-only` branch) removes the Mac from the loop: build the IPA in 
 - In-app wizard: `ios/Sources/DeviceSetupView.swift` (JIT → files → boot)
 - Cloud build: `.github/workflows/build-ipa.yml` (unsigned IPA artifact)
 - Files live in `Documents/Machines/Win11`: `code.fd`, `vars.fd`, `windows11.hvsparse`
+- Installer media builder (GPT + FAT32, no third-party deps): `make test-imgbuild`
 
 ## What Didn't Exist Before This
 

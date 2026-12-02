@@ -8,10 +8,12 @@
 // 「谁来解 ISO、谁来改 boot.wim、谁来写分区表」。手机上需要三个可移植的 C 库：
 //
 //   libarchive  读 ISO9660 / UDF 2.01（Win11 ISO 是 UDF bridge）
-//   wimlib      读写 boot.wim，替换 startnet.cmd、注入 unattend
-//   exfat 写入   数据分区（WinPE 自带 exfat.sys，能读；EFI 不需要读它）
+//   wimlib      读写 boot.wim；把 install.wim 拆成 install.swm + install2.swm
 //
-// 三个库都能交叉编译成 iOS arm64 静态库，接好后把 WINIOS_HAVE_WIMLIB 打开即可。
+// 磁盘部分不需要任何第三方库：ios/Sources/Provision/imgbuild.c 自己写 GPT + FAT32，
+// 已经能在 Linux 上编译并用独立解析器逐字节校验（见 tests/test_imgbuild.c）。
+// 之所以只用 FAT32：install.wim 拆成 <4GiB 的 SWM 之后，单文件上限不再是问题，
+// 也就省掉了 ExFAT/NTFS 写入器这一整块。
 
 import Foundation
 
@@ -40,8 +42,8 @@ final class OnDeviceProvisioner: ObservableObject {
         .init(title: "读取 ISO（UDF / ISO9660）"),
         .init(title: "解出 boot.wim 与 install.wim"),
         .init(title: "改写 boot.wim：startnet.cmd + unattend"),
-        .init(title: "建 disk1：ESP(FAT32) + 数据分区(ExFAT)"),
-        .init(title: "写入引导文件与 WIM"),
+        .init(title: "建 disk1：GPT + FAT32"),
+        .init(title: "写入引导文件、boot.wim、install*.swm"),
         .init(title: "生成首启 vars.fd"),
     ]
 
@@ -82,11 +84,11 @@ final class OnDeviceProvisioner: ObservableObject {
         mark(1, .running)
         let bootWim = dir.appendingPathComponent("boot.wim")
         let installWim = dir.appendingPathComponent("install.wim")
-        try iso.extract("sources/boot.wim", to: bootWim) { p in self.overallProgress = p * 0.25 }
-        try iso.extract("sources/install.wim", to: installWim) { p in self.overallProgress = 0.25 + p * 0.45 }
+        try iso.extract("sources/boot.wim", to: bootWim) { p in self.overallProgress = p * 0.20 }
+        try iso.extract("sources/install.wim", to: installWim) { p in self.overallProgress = 0.20 + p * 0.35 }
         mark(1, .done)
 
-        // 3) 往 boot.wim 的 index 1 里塞两个文件
+        // 3) 改 boot.wim：塞 startnet.cmd 与 unattend
         mark(2, .running)
         let snet = dir.appendingPathComponent("startnet.cmd")
         let unat = dir.appendingPathComponent("unattend_panther.xml")
@@ -97,31 +99,60 @@ final class OnDeviceProvisioner: ObservableObject {
                                    ("/Windows/System32/unattend_panther.xml", unat)])
         mark(2, .done)
 
-        // 4) 建 disk1 的分区（32GB 目标盘 + 6GB 介质）
-        mark(3, .running)
-        let disk1 = dir.appendingPathComponent("installer.img")
-        let layout = try DiskLayout.createInstallerImage(at: disk1, totalMB: 8192)
-        mark(3, .done)
+        // 4) install.wim → install.swm / install2.swm（每个 <4GiB，FAT32 单文件上限）
+        let swms = try WimEditor.split(installWim, into: dir, chunkBytes: 3 << 30)
+        try? FileManager.default.removeItem(at: installWim)
 
-        // 5) 写引导与 WIM
-        mark(4, .running)
-        try iso.extract("efi/boot/bootaa64.efi",
-                        to: layout.espURL.appendingPathComponent("EFI/BOOT/BOOTAA64.EFI")) { _ in }
-        try FileManager.default.copyItem(at: bootWim,
-                                         to: layout.dataURL.appendingPathComponent("sources/boot.wim"))
-        try FileManager.default.copyItem(at: installWim,
-                                         to: layout.dataURL.appendingPathComponent("sources/install.wim"))
-        try FileManager.default.removeItem(at: bootWim)
-        try FileManager.default.removeItem(at: installWim)
+        // 5) 建盘 + 塞文件（纯 C，无第三方依赖）
+        mark(3, .running)
+        let media = dir.appendingPathComponent("installer.img")
+        try buildMedia(at: media,
+                       bootEfi: try iso.data("efi/boot/bootaa64.efi"),
+                       bootWim: bootWim,
+                       swms: swms,
+                       progress: { self.overallProgress = 0.55 + $0 * 0.40 })
+        mark(3, .done)
         mark(4, .done)
 
-        // 6) 首启走 disk1：直接给一份只含「Boot from installer」的 vars
+        // 6) 首启走 disk1
         mark(5, .running)
         try NVRAMTemplate.writeBootFromSecondDisk(to: dir.appendingPathComponent("vars.fd"))
         mark(5, .done)
         overallProgress = 1.0
     }
     #endif
+
+    /// 不依赖 wimlib 的那一半：把现成的引导文件与 WIM 塞进 GPT+FAT32 镜像。
+    /// 现在就可以单独调用/单测。
+    static func buildMedia(at url: URL,
+                           bootEfi: Data,
+                           bootWim: URL,
+                           swms: [URL],
+                           totalBytes: UInt64 = 12 << 30,
+                           progress: ((Double) -> Void)? = nil) throws {
+        try? FileManager.default.removeItem(at: url)
+        try InstallerMedia.create(at: url, totalBytes: totalBytes)
+        do {
+            try InstallerMedia.mkdir("/EFI/BOOT")
+            try InstallerMedia.mkdir("/sources")
+
+            let efiTmp = url.deletingLastPathComponent().appendingPathComponent("BOOTAA64.EFI")
+            try bootEfi.write(to: efiTmp)
+            try InstallerMedia.addFile("/EFI/BOOT/BOOTAA64.EFI", from: efiTmp)
+            try? FileManager.default.removeItem(at: efiTmp)
+
+            try InstallerMedia.addFile("/sources/boot.wim", from: bootWim)
+            for swm in swms {
+                try InstallerMedia.addFile("/sources/\(swm.lastPathComponent)", from: swm) { p in
+                    progress?(p)
+                }
+            }
+            try InstallerMedia.finish()
+        } catch {
+            InstallerMedia.abort()
+            throw error
+        }
+    }
 
     private func mark(_ i: Int, _ s: ProvisionStep.State) {
         guard steps.indices.contains(i) else { return }
@@ -146,7 +177,7 @@ enum ProvisionScripts {
     echo format quick fs=ntfs label="Windows" >> X:\\part.txt
     echo assign letter=W >> X:\\part.txt
     diskpart /s X:\\part.txt
-    dism /Apply-Image /ImageFile:D:\\sources\\install.wim /Index:1 /ApplyDir:W:\\
+    dism /Apply-Image /ImageFile:D:\\sources\\install.swm /SWMFile:D:\\sources\\install*.swm /Index:1 /ApplyDir:W:\\
     bcdboot W:\\Windows /s S: /f UEFI
     wpeutil shutdown
     """
@@ -192,20 +223,28 @@ final class IsoImage {
         // 逐 entry 遍历，命中 inner 就流式写出；未命中到结尾报错。
         // 具体实现见 docs/PHONE_ONLY.md 的 C 侧伪码。
     }
+
+    /// 小文件直接读进内存（BOOTAA64.EFI 只有几百 KB）
+    func data(_ inner: String) throws -> Data {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try extract(inner, to: tmp) { _ in }
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        return try Data(contentsOf: tmp)
+    }
 }
 
 enum WimEditor {
     static func update(_ wim: URL, add files: [(String, URL)]) throws {
-        // wimlib_imagex_* 的 C API 封装
+        // wimlib_imagex_update 的 C API 封装
     }
-}
 
-struct DiskLayout {
-    let espURL: URL
-    let dataURL: URL
-    static func createInstallerImage(at url: URL, totalMB: Int) throws -> DiskLayout {
-        // GPT + FAT32(ESP) + ExFAT(data)，见 docs/PHONE_ONLY.md
-        throw NSError(domain: "Disk", code: -1)
+    /// 拆成 <4GiB 的分卷 WIM，DISM 用 /SWMFile 读
+    static func split(_ wim: URL, into dir: URL, chunkBytes: Int) throws -> [URL] {
+        // 对应 wimlib 的 WIMLIB_WRITE_FLAG_SPLIT_PART：
+        //   wimlib_split(wim, dir/"install.swm", chunkBytes, 0)
+        // 回来的是 install.swm / install2.swm / …
+        throw NSError(domain: "Wim", code: -1,
+                      userInfo: [NSLocalizedDescriptionKey: "wimlib_split 尚未接入（见 docs/PHONE_ONLY.md 第 4 节）"])
     }
 }
 

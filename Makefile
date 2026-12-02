@@ -1,4 +1,4 @@
-CC = clang
+CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
 OBJCFLAGS = -fobjc-arc -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
 B = build
@@ -66,6 +66,14 @@ $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $
 test-core: $(CORE_TESTS)
 	@ulimit -s 65520; for t in $(CORE_TESTS); do echo "== $$t"; $$t || exit 1; done
 
+# ---- 安装介质构建：GPT + FAT32，宿主端可直接测 ----
+$(B)/test_imgbuild: tests/test_imgbuild.c ios/Sources/Provision/imgbuild.c ios/Sources/Provision/imgbuild.h | $(B)
+	$(CC) $(CFLAGS) -Iios/Sources/Provision tests/test_imgbuild.c ios/Sources/Provision/imgbuild.c -o $@
+
+test-imgbuild: $(B)/test_imgbuild
+	./$(B)/test_imgbuild
+	python3 tests/verify_imgbuild.py /tmp/winimg-test.img /tmp/winimg-src
+
 $(B):
 	mkdir -p $(B)
 
@@ -104,4 +112,4 @@ ios-lib: $(IB)/libwinvm.a
 clean:
 	rm -rf $(B)
 
-.PHONY: all test-core ios-lib clean
+.PHONY: all test-core ios-lib test-imgbuild clean

@@ -51,7 +51,10 @@ windows11.hvsparse   ~10GB  已置备的 Windows 11 ARM64 系统盘（HVSPARSE �
 
 - `ios/Sources/DeviceSetup.swift` — 设备端文件管理：目录、导入、下载、校验、生成 NVRAM、空间检查。
 - `ios/Sources/DeviceSetupView.swift` — 三步向导 UI（JIT / 文件 / 启动），带文件选择器与链接下载。
-- `ios/Sources/Provision/OnDeviceProvisioner.swift` — 机内 ISO 置备流水线（默认编译关闭，见第 4 节）。
+- `ios/Sources/Provision/OnDeviceProvisioner.swift` — 机内 ISO 置备流水线（wimlib 部分默认编译关闭，见第 4 节）。
+- `ios/Sources/Provision/imgbuild.c` — **安装盘构建器**：GPT + FAT32，纯 C，无第三方依赖，已在宿主端逐字节验证。
+- `ios/Sources/Provision/InstallerMedia.swift` — 上面那套 C 的 Swift 封装。
+- `tests/test_imgbuild.c` + `tests/verify_imgbuild.py` — 独立解析器校验（`make test-imgbuild`）。
 - `.github/workflows/build-ipa.yml` — 无签名 IPA 的云端构建。
 
 改动：
@@ -62,32 +65,56 @@ windows11.hvsparse   ~10GB  已置备的 Windows 11 ARM64 系统盘（HVSPARSE �
 
 没有改动的：`core/` `devices/` `host/` 一行没动。JIT、MMU、虚拟硬件全部沿用上游，这是这个项目最值钱的部分，不该为了「纯手机」去动它。
 
-## 4. 机内自建要知道的三件事
+## 4. 机内自建：已经做完的部分与还差的部分
 
-**（1）三个库要交叉编译进 App。**
+### 已经能跑：安装盘构建器（纯 C，无第三方依赖）
+
+`ios/Sources/Provision/imgbuild.c` 自己写 GPT 和 FAT32，把「造安装盘」这件事从 Mac 上搬进了 App：
+
+- 保护 MBR + GPT 主/备头 + 128 项分区表，CRC32 全部计算并回填
+- FAT32：BPB、FSInfo、双 FAT、簇链、目录项、LFN（含中文长文件名）、大小写标志
+- 流式写大文件，支持 >4GiB 卷（单文件 <4GiB）
+
+宿主端就能验：
 
 ```bash
-# libarchive：读 ISO9660 / UDF，Win11 ISO 是 UDF bridge
-./configure --host=arm64-apple-ios17.0 --disable-shared --enable-static \
-            --without-openssl --without-xml2 --without-expat --without-lz4 --without-zstd
-# wimlib：改 boot.wim（startnet.cmd / unattend）
-cmake -DCMAKE_TOOLCHAIN_FILE=ios.toolchain.cmake -DPLATFORM=OS64 \
-      -DENABLE_SHARED=OFF -DWITH_NTFS_3G=OFF -DWITH_FUSE=OFF
+make test-imgbuild          # 造 1.5GiB 镜像并塞 4 个文件
+# 已实际通过：GPT 主/备头与分区表 CRC、ESP 类型 GUID、双 FAT 一致性、
+# FSInfo 签名、LFN 中文名还原、四个文件逐字节 sha256 比对
+python3 tests/verify_imgbuild.py /tmp/winimg-test.img /tmp/winimg-src
 ```
 
-然后把两个 `.a` 加进 `project.yml` 的 `LIBRARY_SEARCH_PATHS` / `OTHER_LDFLAGS`，并在 `settings.base` 里加 `GCC_PREPROCESSOR_DEFINITIONS: WINIOS_HAVE_WIMLIB=1`。开关一开，向导里的「从 ISO 自建」才会从灰变亮。
+校验脚本是**另一套独立实现**（Python 手写 GPT/FAT32 解析），不是拿 C 代码自己验自己。
 
-**（2）分区表得自己写。** installer 盘是这个结构（和电脑端 `installer_v4.img` 一致）：
+### 为什么最后只用 FAT32 一个分区
 
+原方案想照抄电脑端的 `ESP + ExFAT data`，那要再写一个 ExFAT 写入器。后来发现没必要：
+`install.wim` 用 wimlib 拆成 `install.swm` + `install2.swm`（每卷 3.5GiB），FAT32 的
+4GiB 单文件上限就不再是约束，整个安装盘一个 ESP 分区就够，WinPE 里 `D:` 直接可读。
+省掉 ExFAT 写入器 ≈ 省掉 400 行最容易出微妙的代码。
+
+### 还差：两个交叉编译的 C 库
+
+| 库 | 用途 | 交叉编译要点 |
+|---|---|---|
+| libarchive | 读 ISO9660 / UDF 2.01（Win11 ISO 是 UDF bridge） | `--host=arm64-apple-ios17.0 --disable-shared --without-openssl --without-xml2 --without-lz4 --without-zstd` |
+| wimlib | 改 `boot.wim`（塞 startnet.cmd / unattend）、`wimlib_split` 拆 install.wim | `-DPLATFORM=OS64 -DENABLE_SHARED=OFF -DWITH_NTFS_3G=OFF` |
+
+接好之后在 `project.yml` 的 `settings.base` 里加：
+
+```yaml
+GCC_PREPROCESSOR_DEFINITIONS: WINIOS_HAVE_WIMLIB=1
 ```
-GPT
-├── p1  ESP      200MB  FAT32   EFI/BOOT/BOOTAA64.EFI、sources/boot.wim
-└── p2  DATA     6GB   ExFAT   sources/install.wim
-```
 
-FAT32 自己写不复杂（BPB + FAT 表 + 目录项，2GB 以下文件够用）。ExFAT 选它是因为 **WinPE 自带 exfat.sys**，能直接读，而 EFI 不需要读这个分区。NTFS 要拖 ntfs-3g，收益不大。
+开关一开，`OnDeviceProvisioner` 里被 `#if WINIOS_HAVE_WIMLIB` 圈住的流水线才会参与编译；
+不开的时候向导里那条路显示为不可用，且**不会假装成功**。磁盘那一半（`buildMedia`）不受开关影响，
+现在就能单独调用。
 
-**（3）首启必须让 UEFI 从第二块盘启动。** `vars.fd` 里塞一条指向 `NVMe#1` 的 `Boot####` 并把 `BootOrder` 置顶，装机完成后 WinPE 会 `bcdboot` 往主盘写引导，下一轮把 `BootOrder` 改回主盘即可——这一步做成 App 里的「切回主盘启动」按钮，别做自动，避免装到一半循环。
+### 首启从哪块盘引导
+
+安装盘是 `disk1`，目标系统盘是 `disk0`。UEFI 首启要把 `BootOrder` 指到 `NVMe#1`，
+WinPE 跑完 `bcdboot` 会把引导写回 `disk0`，之后 App 里点「切回主盘启动」即可——
+这一步故意做成手动，避免装到一半反复重启循环。
 
 ## 5. 已知边界
 
