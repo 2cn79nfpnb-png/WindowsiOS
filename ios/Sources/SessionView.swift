@@ -4,12 +4,14 @@ import UIKit
 
 struct SessionView: View {
     @ObservedObject var vm: VMViewModel
+    // 铰链一旦上报就切回折叠布局，所以这里要观察
+    @ObservedObject private var profile = DeviceProfile.shared
     private let uiHaptic = UIImpactFeedbackGenerator(style: .light)
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let slab = DeviceProfile.shared.isSlabPhone
+            let slab = profile.isSlabPhone
             // 直板机没有铰链、下半屏也塞不下键盘底座：永远走全屏 + 浮动操作层
             let laptopActive = !slab && vm.isLaptopLayoutActive(for: size)
 
@@ -63,7 +65,7 @@ struct SessionView: View {
         .ignoresSafeArea()
         .onAppear {
             // 直板机把系统方向锁在横屏：竖屏 430pt 宽跑 Windows 桌面几乎不可用
-            if DeviceProfile.shared.isSlabPhone {
+            if profile.isSlabPhone {
                 SceneOrientationController.lockLandscape()
             }
         }
