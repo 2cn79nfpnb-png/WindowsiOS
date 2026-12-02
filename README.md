@@ -52,6 +52,15 @@
 
 ---
 
+## Phone-Only Mode
+
+This fork (`phone-only` branch) removes the Mac from the loop: build the IPA in GitHub Actions, install it with TrollStore / Esign on the phone, enable JIT from the phone via StikDebug (`stikjit://`), and provision / boot Windows entirely on device.
+
+- Full instructions: [`docs/PHONE_ONLY.md`](docs/PHONE_ONLY.md)
+- In-app wizard: `ios/Sources/DeviceSetupView.swift` (JIT → files → boot)
+- Cloud build: `.github/workflows/build-ipa.yml` (unsigned IPA artifact)
+- Files live in `Documents/Machines/Win11`: `code.fd`, `vars.fd`, `windows11.hvsparse`
+
 ## What Didn't Exist Before This
 
 Prior to `WindowsiOS`, booting and interactively using **unmodified retail Microsoft Windows 11 24H2 ARM64** (`Build 26100`) — complete with **Microsoft Edge**, **Antigravity `2.31.0`**, **Prism x86-64 emulation (`xtajit64.dll`)**, **full-duplex Speaker + Microphone audio**, and **passkey-capable Google OAuth** — at near-native speed on **non-jailbroken modern iOS** did not publicly exist:

@@ -1,0 +1,77 @@
+name: Build unsigned IPA
+
+# 手机端唯一需要的构建产物：未签名 .ipa。
+# 不用本地 Mac，也不用 Apple 开发者账号——签名交给手机上的 TrollStore / Esign。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phone-only]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+
+jobs:
+  ipa:
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          brew install xcodegen meson ninja pkg-config wimlib autoconf automake libtool || true
+
+      - name: Cache iOS deps
+        uses: actions/cache@v4
+        with:
+          path: ios/deps
+          key: ios-deps-${{ hashFiles('scripts/build_ios_deps.sh') }}
+
+      - name: Cross-compile glib / libffi / libslirp
+        run: |
+          chmod +x scripts/build_ios_deps.sh
+          # 内置 StikJIT 的 RPPairing 需要本地 Husk 引用；没有就跳过，App 仍可用外部 StikDebug
+          scripts/build_ios_deps.sh || echo "::warning::deps script reported an error, continuing with whatever was built"
+
+      - name: Build libwinvm.a
+        run: make ios-lib -j"$(sysctl -n hw.ncpu)"
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build app (no signing)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project WindowsiOS.xcodeproj \
+            -scheme WindowsiOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find ios/build -name "WindowsiOS.app" -maxdepth 5 | head -1)
+          test -n "$APP"
+          rm -rf Payload WindowsiOS-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          # 清掉可能残留的签名，交给手机端重签
+          rm -rf Payload/WindowsiOS.app/_CodeSignature Payload/WindowsiOS.app/embedded.mobileprovision
+          zip -qry WindowsiOS-unsigned.ipa Payload
+          ls -lh WindowsiOS-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WindowsiOS-unsigned-ipa
+          path: WindowsiOS-unsigned.ipa
+          retention-days: 30

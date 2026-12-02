@@ -7,10 +7,9 @@ options:
 
 settings:
   base:
-    DEVELOPMENT_TEAM: 7S264298H8
-    CODE_SIGN_STYLE: Manual
-    CODE_SIGN_IDENTITY: "Apple Development"
-    PROVISIONING_PROFILE_SPECIFIER: "WindowsiOS Duo Dev"
+    # 侧载用：不写死开发者团队。需要签名时在命令行传
+    #   CODE_SIGN_IDENTITY / DEVELOPMENT_TEAM / PROVISIONING_PROFILE_SPECIFIER
+    CODE_SIGN_STYLE: Automatic
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     SWIFT_VERSION: "5.0"
@@ -25,7 +24,7 @@ targets:
         excludes:
           - "Info.plist"
           - "Resources/**"
-      - path: Sources/Resources/henge-jit.js
+      - path: Sources/Resources
         buildPhase: resources
     info:
       path: Sources/Info.plist
@@ -35,6 +34,7 @@ targets:
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
         NSMicrophoneUsageDescription: "Windows 11 and Antigravity use your iPhone Duo microphone for live voice input and audio capture."
@@ -58,9 +58,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.ammaar.windowsios
         PRODUCT_NAME: WindowsiOS
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Apple Development: Ammaar Reshi (6U8W89GC8D)"
-        PROVISIONING_PROFILE_SPECIFIER: "WindowsiOS Duo Dev"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: $(PROJECT_DIR)/Sources/Native/WindowsiOS-Bridging-Header.h
         HEADER_SEARCH_PATHS:

@@ -43,6 +43,10 @@ struct SessionView: View {
             .onChange(of: size) { _, newSize in
                 WinIOSBridge.shared.updateScreenSize(newSize, scale: UIScreen.main.scale)
             }
+            .sheet(isPresented: $vm.showSetup) {
+                DeviceSetupView(setup: .shared, vm: vm)
+                    .preferredColorScheme(.dark)
+            }
             .sheet(item: $vm.activeSafariURL) { item in
                 SafariSheet(url: item.url)
                     .ignoresSafeArea()
@@ -623,6 +627,19 @@ struct SessionView: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    Button {
+                        vm.showSetup = true
+                    } label: {
+                        Image(systemName: "folder.badge.gearshape")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
 
                     Button {
                         vm.startOrRetry()

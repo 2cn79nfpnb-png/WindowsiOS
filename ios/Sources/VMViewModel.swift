@@ -89,7 +89,13 @@ final class VMViewModel: ObservableObject {
     @Published var activeSafariURL: IdentifiableURL? = nil
     @Published var useSafariForOAuth: Bool = WinIOSBridge.shared.useSafariForGuestLinks
 
+    // 手机独立模式：装机向导、JIT 自轮询
+    @Published var showSetup: Bool = false
+    @Published var setupReady: Bool = false
+
     private var didAutoLaunchAttempt = false
+    private var didAutoRequestJIT = false
+    private var jitPollTimer: Timer? = nil
     private var oauthPollTimer: Timer? = nil
 
     init() {
@@ -102,6 +108,9 @@ final class VMViewModel: ObservableObject {
         }
         syncFromBridge()
         startOAuthPoller()
+        startJITPoller()
+        setupReady = DeviceSetup.shared.isReady
+        showSetup = !setupReady
         Task { @MainActor [weak self] in
             self?.onAppBecameActive()
         }
@@ -122,6 +131,30 @@ final class VMViewModel: ObservableObject {
                 if let urlStr = b.takeGuestOpenURL(), let u = URL(string: urlStr) {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.activeSafariURL = IdentifiableURL(url: u)
+                }
+            }
+        }
+    }
+
+    /// 每 1.5s 检查一次：调试器是否已挂上、JIT 是否可拿。无需电脑。
+    private func startJITPoller() {
+        jitPollTimer?.invalidate()
+        jitPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let b = WinIOSBridge.shared
+                self.setupReady = DeviceSetup.shared.isReady
+                if b.isJITLive {
+                    if b.isVMRunning { self.showSetup = false }
+                } else if b.isDebuggerAttached {
+                    _ = b.tryAcquireJIT(true)
+                }
+                self.syncFromBridge()
+                if self.isJITLive && self.setupReady && !self.isVMRunning
+                    && !self.isUnpacking && !self.didAutoLaunchAttempt {
+                    self.didAutoLaunchAttempt = true
+                    b.prepareAndStart(with: nil)
+                    self.syncFromBridge()
                 }
             }
         }
@@ -240,8 +273,17 @@ final class VMViewModel: ObservableObject {
 
     func onAppBecameActive() {
         let b = WinIOSBridge.shared
+        setupReady = DeviceSetup.shared.isReady
         if !b.isJITLive && b.isDebuggerAttached {
             _ = b.tryAcquireJIT(true)
+        }
+        // 首次进前台自动拉起 JIT 工具；只自动尝试一次，失败后交给用户点按钮
+        if !b.isJITLive && !b.isDebuggerAttached && setupReady && !didAutoRequestJIT {
+            didAutoRequestJIT = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, !WinIOSBridge.shared.isJITLive else { return }
+                self.requestStikDebugJIT()
+            }
         }
         syncFromBridge()
         if b.isJITLive && !b.isVMRunning && !b.isUnpacking && b.hasProvisionedMachine() && !didAutoLaunchAttempt {
