@@ -62,6 +62,7 @@ static int init_rest(HvMachine *m) {
        code), so the region filling, not this table, is what flushes; two
        chainable exits each at most. Untouched entries cost nothing. */
     size_t bytes = m->jit.capacity * sizeof(uint32_t);
+    if (!hv_sref_fits(m->jit.capacity)) return -1; /* slot references are 32-bit word indexes */
     m->max_blocks = (uint32_t)(bytes / 160 < 4096 ? 4096 : bytes / 160);
     m->max_slots = m->max_blocks * 2;
     m->blocks = calloc(m->max_blocks, sizeof(HvBlock));
@@ -73,7 +74,6 @@ static int init_rest(HvMachine *m) {
     m->slot_site = calloc(m->max_slots, sizeof *m->slot_site);
     m->slot_stub = calloc(m->max_slots, sizeof *m->slot_stub);
     m->slot_cond = calloc(m->max_slots, sizeof *m->slot_cond);
-    if (!hv_sref_fits(m->jit.capacity)) return -1; /* slot references are 32-bit word indexes */
     m->slot_xa = calloc(m->max_slots, sizeof *m->slot_xa);
     m->slot_xpa = calloc(m->max_slots, sizeof *m->slot_xpa);
     m->xchained = calloc(m->max_slots, sizeof *m->xchained);
