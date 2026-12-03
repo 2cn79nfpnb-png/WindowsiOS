@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdint.h>
 
+#include "fb_tiles.h"
 #include "fw_cfg.h"
 #include "machine.h"
 #include "pcie.h"
@@ -25,6 +26,9 @@ typedef struct HvFbDisplay {
     uint32_t fourcc; /* DRM fourcc, e.g. XR24 / AR24 (32-bit BGRX) */
     int active;
 
+    /* Dirty-region tile tracker (lazily reconfigured on geometry change) */
+    HvFbTiles *tiles;
+
     /* Metal presenter handle (created lazily by fb_metal.m) */
     void *metal;
 } HvFbDisplay;
@@ -32,6 +36,17 @@ typedef struct HvFbDisplay {
 HvFbDisplay *hv_fb_display_create(HvMachine *m, HvFwCfg *fw_cfg);
 /* Thread-safe snapshot of current scanout pointer and dimensions; returns 0 if active, -1 if not yet set. */
 int hv_fb_display_get_frame(HvFbDisplay *fb, const uint8_t **pixels, uint32_t *w, uint32_t *h, uint32_t *stride);
+
+/*
+ * Scan the current framebuffer under `mu` and fill `rects[0..max)` with dirty
+ * rectangles. Returns the rectangle count, or -1 when the display is inactive.
+ * *full is set to 1 when the whole frame must be re-uploaded (first frame,
+ * geometry change, keyframe, or unsupported geometry).
+ */
+int hv_fb_display_dirty(HvFbDisplay *fb, HvFbRect *rects, int max, int *full);
+
+/* Copy the tile tracker counters; zeroed when no scanout has been configured. */
+void hv_fb_display_get_tile_stats(HvFbDisplay *fb, HvFbTileStats *out);
 
 /* Metal layer presentation & PNG screenshot helpers (implemented in devices/fb_metal.m) */
 void hv_fb_metal_set_layer(HvFbDisplay *fb, void *ca_metal_layer);

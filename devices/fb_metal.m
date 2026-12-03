@@ -45,7 +45,6 @@ static NSString *const kFbShaderSource =
     uint32_t texW, texH;
     dispatch_source_t timer;
     _Atomic(uint64_t) framesPresented;
-    uint64_t lastHash;
     CGSize lastDrawableSize;
 }
 - (instancetype)initWithDisplay:(HvFbDisplay *)display;
@@ -79,7 +78,6 @@ static NSString *const kFbShaderSource =
 - (void)setTargetLayer:(CAMetalLayer *)newLayer {
     os_unfair_lock_lock(&lock);
     layer = newLayer;
-    lastHash = 0;
     lastDrawableSize = CGSizeZero;
     if (layer && device) {
         dispatch_block_t cfg = ^{
@@ -107,25 +105,12 @@ static NSString *const kFbShaderSource =
     os_unfair_lock_unlock(&lock);
 }
 
-static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride) {
-    uint64_t hash = ((uint64_t)w << 32) ^ h ^ stride;
-    uint32_t step_y = h > 128 ? h / 128 : 1;
-    for (uint32_t y = 0; y < h; y += step_y) {
-        const uint64_t *row = (const uint64_t *)(px + (size_t)y * stride);
-        uint32_t qwords = (w * 4) / 8;
-        uint32_t step_x = qwords > 64 ? qwords / 64 : 1;
-        for (uint32_t x = 0; x < qwords; x += step_x) {
-            hash = (hash ^ row[x]) * 0x9e3779b97f4a7c15ull;
-        }
-    }
-    return hash ? hash : 1;
-}
-
 - (void)tick {
     @autoreleasepool {
-        const uint8_t *px = NULL;
-        uint32_t w = 0, h = 0, stride = 0;
-        if (hv_fb_display_get_frame(fb, &px, &w, &h, &stride) != 0) return;
+        HvFbRect rects[64];
+        int full = 0;
+        int nrects = hv_fb_display_dirty(fb, rects, 64, &full);
+        if (nrects < 0) return;
 
         os_unfair_lock_lock(&lock);
         CAMetalLayer *curLayer = layer;
@@ -140,14 +125,21 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
             return;
         }
 
-        uint64_t hval = quick_frame_hash(px, w, h, stride);
-        BOOL sizeChanged = !CGSizeEqualToSize(dsize, lastDrawableSize);
-        if (hval == lastHash && !sizeChanged && texW == w && texH == h) {
+        const uint8_t *px = NULL;
+        uint32_t w = 0, h = 0, stride = 0;
+        if (hv_fb_display_get_frame(fb, &px, &w, &h, &stride) != 0) {
             os_unfair_lock_unlock(&lock);
             return;
         }
 
-        if (!texture || texW != w || texH != h) {
+        /* No change and a valid texture already exists: skip upload and presentation. */
+        if (nrects == 0 && texture) {
+            os_unfair_lock_unlock(&lock);
+            return;
+        }
+
+        BOOL textureMissing = !texture || texW != w || texH != h;
+        if (textureMissing) {
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                           width:w
                                                                                          height:h
@@ -158,10 +150,24 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
             texH = h;
         }
 
-        [texture replaceRegion:MTLRegionMake2D(0, 0, w, h)
-                   mipmapLevel:0
-                     withBytes:px
-                   bytesPerRow:stride];
+        if (textureMissing || full) {
+            /* First frame, geometry change, keyframe, or unsupported geometry:
+               upload the whole frame once. */
+            [texture replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                      mipmapLevel:0
+                        withBytes:px
+                      bytesPerRow:stride];
+        } else {
+            for (int i = 0; i < nrects; i++) {
+                const HvFbRect *r = &rects[i];
+                const uint8_t *rp = px + (size_t)r->y * stride + (size_t)r->x * 4u;
+                [texture replaceRegion:MTLRegionMake2D((NSInteger)r->x, (NSInteger)r->y,
+                                                       (NSInteger)r->w, (NSInteger)r->h)
+                          mipmapLevel:0
+                            withBytes:rp
+                          bytesPerRow:stride];
+            }
+        }
 
         id<CAMetalDrawable> drawable = [curLayer nextDrawable];
         if (!drawable) {
@@ -194,7 +200,6 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
         [cb presentDrawable:drawable];
         [cb commit];
 
-        lastHash = hval;
         lastDrawableSize = dsize;
         atomic_fetch_add_explicit(&framesPresented, 1, memory_order_relaxed);
         os_unfair_lock_unlock(&lock);

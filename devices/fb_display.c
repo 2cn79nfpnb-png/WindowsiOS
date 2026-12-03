@@ -27,6 +27,33 @@ static uint64_t be64(const uint8_t *p) {
     return __builtin_bswap64(v);
 }
 
+/* HV_FB_TILES=0 is the escape hatch for a device where partial uploads look
+   wrong: upload the whole frame on every tick instead of trusting the tile
+   hashes. Correct but wasteful (8 MB at 60 Hz), so only as a fallback. */
+static int tiles_disabled(void) {
+    static int off = -1;
+    if (off < 0) {
+        const char *v = getenv("HV_FB_TILES");
+        off = (v && v[0] == '0' && !v[1]);
+    }
+    return off;
+}
+
+/* Reconfigure the tile tracker to the current geometry; caller holds mu. */
+static void tiles_reconfigure(HvFbDisplay *fb) {
+    if (fb->tiles) {
+        if (hv_fb_tiles_width(fb->tiles) == fb->width &&
+            hv_fb_tiles_height(fb->tiles) == fb->height &&
+            hv_fb_tiles_stride(fb->tiles) == fb->stride) {
+            hv_fb_tiles_reset(fb->tiles);
+            return;
+        }
+        hv_fb_tiles_destroy(fb->tiles);
+        fb->tiles = NULL;
+    }
+    fb->tiles = hv_fb_tiles_create(fb->width, fb->height, fb->stride, 0);
+}
+
 static void on_ramfb_write(void *opaque, const uint8_t *data, uint32_t len) {
     HvFbDisplay *fb = opaque;
     if (len < 28) return;
@@ -57,6 +84,7 @@ static void on_ramfb_write(void *opaque, const uint8_t *data, uint32_t len) {
     fb->stride = stride;
     fb->fourcc = fourcc;
     fb->active = 1;
+    tiles_reconfigure(fb);
     pthread_mutex_unlock(&fb->mu);
 
     fprintf(stderr, "winvm: ramfb configured %ux%u stride=%u fourcc=0x%08x at PA 0x%llx\n",
@@ -86,4 +114,44 @@ int hv_fb_display_get_frame(HvFbDisplay *fb, const uint8_t **pixels, uint32_t *w
     *stride = fb->stride;
     pthread_mutex_unlock(&fb->mu);
     return 0;
+}
+
+int hv_fb_display_dirty(HvFbDisplay *fb, HvFbRect *rects, int max, int *full) {
+    if (!fb || !rects || max <= 0) return -1;
+    pthread_mutex_lock(&fb->mu);
+    if (!fb->active || !fb->fb_host || !fb->width || !fb->height) {
+        pthread_mutex_unlock(&fb->mu);
+        return -1;
+    }
+    if (tiles_disabled()) {
+        rects[0].x = 0;
+        rects[0].y = 0;
+        rects[0].w = fb->width;
+        rects[0].h = fb->height;
+        if (full) *full = 1;
+        pthread_mutex_unlock(&fb->mu);
+        return 1;
+    }
+    tiles_reconfigure(fb);
+    if (!fb->tiles) {
+        pthread_mutex_unlock(&fb->mu);
+        return -1;
+    }
+    int n = 0, f = 0;
+    if (hv_fb_tiles_scan(fb->tiles, fb->fb_host, rects, max, &n, &f) < 0) {
+        pthread_mutex_unlock(&fb->mu);
+        return -1;
+    }
+    if (full) *full = f;
+    pthread_mutex_unlock(&fb->mu);
+    return n;
+}
+
+void hv_fb_display_get_tile_stats(HvFbDisplay *fb, HvFbTileStats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!fb) return;
+    pthread_mutex_lock(&fb->mu);
+    if (fb->tiles) hv_fb_tiles_get_stats(fb->tiles, out);
+    pthread_mutex_unlock(&fb->mu);
 }
