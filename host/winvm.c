@@ -42,6 +42,8 @@ int hv_winvm_share_up(void) { return share_on; }
 HvMachine *hv_winvm_machine(void) { return &m; }
 HvWinVirt *hv_winvm_board(void) { return &board; }
 
+HvDisk *hv_winvm_disk(int index) { return index ? &disk1 : &disk0; }
+
 const char *hv_winvm_reason_name(int r) {
     switch (r) {
     case HV_EXIT_HALT: return "halt";

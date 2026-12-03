@@ -4,12 +4,14 @@
 #include "hvsparse.h"
 #include "share.h"
 #include "winios_jit.h"
+#include "perf_stats.h"
 #include "winvm.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
+#include <string.h>
 #include <sys/stat.h>
 
 static WinIOSBridge *s_shared_bridge = nil;
@@ -421,6 +423,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _configuredRamMB = ramMB;
     /* 小内存直板机（<=3GB 客户机）留给翻译缓存的余量太薄，4 个 vCPU 反而更容易被 jetsam 收掉 */
     _configuredCPUs = (ramMB <= 3072) ? 2 : 4;
+    winios_set_cpu_count((uint32_t)_configuredCPUs); /* 翻译缓存分档要把每 CPU 的分支缓存算进去 */
 
     HvWinVmConfig cfg = {
         .code_fd = codePath.fileSystemRepresentation,
@@ -541,6 +544,12 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         _lastMachTicks = nowMach;
         _lastWfiTicks = wfiTicks;
     }
+    HvWinPerfStats perf;
+    memset(&perf, 0, sizeof perf);
+    if (running) hv_winvm_perf_stats(&perf);
+    double fbPct = (perf.fb_frames && perf.fb_bytes_frame)
+                       ? 100.0 * (double)perf.fb_bytes_uploaded / ((double)perf.fb_bytes_frame * (double)perf.fb_frames)
+                       : 0.0;
 
     os_unfair_lock_lock(&_metricsLock);
     CGSize pt = _screenSizePts;
@@ -571,7 +580,20 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         @"oauth_safari: %d\n"
         @"hinge_status: %ld\n"
         @"hinge_angle_deg: %.1f\n"
-        @"screen_pts: %.0fx%.0f @%.0fx\n",
+        @"screen_pts: %.0fx%.0f @%.0fx\n"
+        @"cache_mem_mb: %.1f\n"
+        @"cache_over_jit: %.2f\n"
+        @"fb_frames: %llu\n"
+        @"fb_full_frames: %llu\n"
+        @"fb_rects: %llu\n"
+        @"fb_upload_pct: %.2f\n"
+        @"nvme_cmds: %llu\n"
+        @"nvme_sq_reads: %llu\n"
+        @"nvme_cqe_spans: %llu\n"
+        @"nvme_irq_saved: %llu\n"
+        @"disk_cache_on: %llu\n"
+        @"disk_read_fills: %llu\n"
+        @"disk_coalesced: %llu\n",
         running ? @"true" : @"false",
         _vmStatus ?: @"",
         self.isJITLive ? @"true" : @"false",
@@ -593,7 +615,20 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         hv_share_url_handler_enabled(),
         (long)hingeStatus,
         hingeDeg,
-        pt.width, pt.height, scale];
+        pt.width, pt.height, scale,
+        (double)perf.cache_bytes / (1024.0 * 1024.0),
+        perf.jit_bytes ? (double)perf.cache_bytes / (double)perf.jit_bytes : 0.0,
+        perf.fb_frames,
+        perf.fb_full_frames,
+        perf.fb_rects,
+        fbPct,
+        perf.nvme_cmds,
+        perf.nvme_sq_reads,
+        perf.nvme_cqe_spans,
+        perf.nvme_irq_saved,
+        perf.disk_cache_on,
+        perf.disk_read_fills,
+        perf.disk_coalesced];
     [txt writeToFile:statusFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 

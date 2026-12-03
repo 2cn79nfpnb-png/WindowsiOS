@@ -53,6 +53,7 @@ int hv_winvm_share_up(void);
 
 HvMachine *hv_winvm_machine(void);
 HvWinVirt *hv_winvm_board(void);
+HvDisk *hv_winvm_disk(int index); /* 0: primary, 1: installer image (perf_stats) */
 const char *hv_winvm_reason_name(int reason);
 
 #endif

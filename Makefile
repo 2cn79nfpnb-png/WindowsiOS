@@ -24,6 +24,10 @@ MAC_FRAMEWORKS = -framework Cocoa -framework Foundation -framework QuartzCore -f
 
 CORE_TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem \
              $(B)/test_mmu $(B)/test_exc
+# Pure-logic tests: they touch no guest memory and no ARM64, so they build and
+# run on any host (a Linux box without Xcode, which is where they are written).
+PERF_TESTS = $(B)/test_slotref $(B)/test_cache_accounting $(B)/test_fb_tiles $(B)/test_nvme_batch \
+             $(B)/test_iocache
 
 all: $(CORE_TESTS) $(B)/hvsparse $(B)/winvm
 
@@ -70,6 +74,28 @@ test-core: $(CORE_TESTS)
 $(B)/test_imgbuild: tests/test_imgbuild.c ios/Sources/Provision/imgbuild.c ios/Sources/Provision/imgbuild.h | $(B)
 	$(CC) $(CFLAGS) -Iios/Sources/Provision tests/test_imgbuild.c ios/Sources/Provision/imgbuild.c -o $@
 
+$(B)/test_slotref: tests/test_slotref.c core/slotref.h | $(B)
+	$(CC) $(CFLAGS) tests/test_slotref.c -o $@
+$(B)/test_cache_accounting: tests/test_cache_accounting.c core/cache_accounting.h | $(B)
+	$(CC) $(CFLAGS) tests/test_cache_accounting.c -o $@
+$(B)/test_fb_tiles: tests/test_fb_tiles.c devices/fb_tiles.c devices/fb_tiles.h | $(B)
+	$(CC) $(CFLAGS) tests/test_fb_tiles.c devices/fb_tiles.c -o $@
+$(B)/test_nvme_batch: tests/test_nvme_batch.c devices/nvme_batch.c devices/nvme_batch.h | $(B)
+	$(CC) $(CFLAGS) tests/test_nvme_batch.c devices/nvme_batch.c -o $@
+$(B)/test_iocache: tests/test_iocache.c host/iocache.c host/iocache.h | $(B)
+	$(CC) $(CFLAGS) tests/test_iocache.c host/iocache.c -o $@
+
+# The engine's hot-path additions: no guest code runs, every module is checked
+# against a model instead (see docs/PERF_ENGINE.md).
+test-perf: $(PERF_TESTS)
+	@for t in $(PERF_TESTS); do echo "== $$t"; ./$$t || exit 1; done
+
+# Parse every engine C file on this host (TargetConditionals/mach stubs in
+# tests/shim). Catches typos and new warnings without a device; says nothing
+# about ARM64 codegen or guest semantics.
+test-host:
+	sh tests/hostcheck.sh
+
 test-imgbuild: $(B)/test_imgbuild
 	./$(B)/test_imgbuild
 	python3 tests/verify_imgbuild.py /tmp/winimg-test.img /tmp/winimg-src
@@ -112,4 +138,4 @@ ios-lib: $(IB)/libwinvm.a
 clean:
 	rm -rf $(B)
 
-.PHONY: all test-core ios-lib test-imgbuild clean
+.PHONY: all test-core test-perf test-host ios-lib test-imgbuild clean

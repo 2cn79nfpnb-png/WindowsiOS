@@ -99,7 +99,19 @@ uint64_t winios_guest_ram_ceiling(void) {
 }
 
 /* 翻译缓存开多大：Windows 冷启动会翻几十万条基本块，缓存太小就反复整表刷新，
-   每刷一次所有已翻代码全废。这里按「物理内存 - 客户机 RAM - iOS 自身」的余量给档。 */
+   每刷一次所有已翻代码全废。这里按「物理内存 - 客户机 RAM - iOS 自身」的余量给档。
+
+   关键是每一档的价格不是区域本身：块表（每 160 字节代码一条、64B）、链接表
+   （每条退出 40B）、2^21 桶的哈希表，以及每个 CPU 64MB 的间接分支缓存都由区域
+   大小摊出来（core/cache_accounting.h）。512MB 区域在 2 vCPU 上实占 779MB、
+   4 vCPU 上占 915MB。以前只拿区域和余量比，等于少算了 30%~50% 的常驻内存，
+   前台一紧张就被 jetsam 干掉。现在按总账选档，且只降不升。 */
+static uint32_t g_cpu_count;   /* vCPUs the caller will run; 0: assume 4 */
+
+void winios_set_cpu_count(uint32_t n) {
+    g_cpu_count = n;
+}
+
 size_t winios_suggested_jit_bytes(void) {
     uint64_t phys_mem = 0;
     size_t len = sizeof phys_mem;
@@ -107,10 +119,18 @@ size_t winios_suggested_jit_bytes(void) {
     int64_t phys_mb = (int64_t)(phys_mem >> 20);
     if (phys_mb <= 0) return WINIOS_JIT_DEFAULT_BYTES;
     int64_t guest_mb = (int64_t)(g_ram_ceiling_mb ? g_ram_ceiling_mb : 3072);
-    int64_t spare = phys_mb - guest_mb - 1024;   /* 1024MB 留给 iOS 进程自身与解码缓冲 */
-    /* 12GB 以上才上 768MB；8GB/6GB 一律 512MB。再大只会让翻译代码常驻内存变多。 */
-    if (spare >= 5120 && phys_mb >= 11000) return (size_t)768 << 20;
-    if (spare >= 1024) return (size_t)512 << 20;
+    int64_t spare_mb = phys_mb - guest_mb - 1024; /* 1024MB 留给 iOS 进程自身与解码缓冲 */
+    if (spare_mb < 256) return WINIOS_JIT_DEFAULT_BYTES;
+    /* 没人告诉就按 startVM 的同一条规则推：<=3GB 客户机 2 个 vCPU，否则 4 个 */
+    int cpus = g_cpu_count ? (int)g_cpu_count : (guest_mb <= 3072 ? 2 : 4);
+    /* 12GB 以上才考虑 768MB；其余从 512MB 往下退，退到装得下为止。 */
+    if (spare_mb >= 5120 && phys_mb >= 11000 &&
+        hv_cache_bytes_for_region((size_t)768 << 20, cpus) <= (size_t)spare_mb << 20)
+        return (size_t)768 << 20;
+    static const size_t tiers_mb[] = {512, 384, 256};
+    for (size_t i = 0; i < sizeof tiers_mb / sizeof tiers_mb[0]; i++)
+        if (hv_cache_bytes_for_region(tiers_mb[i] << 20, cpus) <= (size_t)spare_mb << 20)
+            return tiers_mb[i] << 20;
     return WINIOS_JIT_DEFAULT_BYTES;
 }
 
