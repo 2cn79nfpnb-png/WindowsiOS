@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "disk.h"
+#include "nvme_batch.h"
 #include "pcie.h"
 
 #define HV_NVME_MAX_QUEUES 17 /* 0: Admin, 1..16: I/O */
@@ -58,8 +59,16 @@ typedef struct HvNvme {
     uint8_t *io_buf;
     uint32_t io_buf_cap;
     uint64_t rd_bytes, wr_bytes;
+
+    /* Per-drain batch scratch (under nv->mu) and lifetime counters. */
+    HvNvmeBatchStats stats;
+    HvNvmeCqeBatch *drain_cqb;
+    HvNvmeIrqPlan *drain_irq;
 } HvNvme;
 
 HvNvme *hv_nvme_create(HvMachine *m, HvPcie *bus, HvDisk *disk, const char *serial);
+
+/* Lifetime batch/coalescing counters, exposed to the iOS diagnostic path. */
+const HvNvmeBatchStats *hv_nvme_batch_stats(const HvNvme *nv);
 
 #endif

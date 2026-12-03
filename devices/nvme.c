@@ -106,6 +106,50 @@ static void nvme_update_intx(HvNvme *nv) {
     hv_pci_set_intx(&nv->pci, (active & ~nv->intms) != 0);
 }
 
+struct nvme_cqe_ctx {
+    HvNvme *nv;
+    uint16_t cqid;
+};
+
+static int nvme_cqe_flush_cb(void *opaque, uint64_t offset, const void *data,
+                             uint32_t bytes) {
+    struct nvme_cqe_ctx *ctx = opaque;
+    HvNvmeCq *cq = &ctx->nv->cq[ctx->cqid];
+    return hv_phys_write(ctx->nv->m, cq->pa + offset, data, bytes);
+}
+
+/*
+ * Submit batched CQEs to guest RAM, then fire the coalesced interrupt.
+ * CQE writeback always lands before the interrupt is raised; the order
+ * matches the legacy per-entry path.
+ */
+static void nvme_drain_flush(HvNvme *nv, HvNvmeCqeBatch *cqb,
+                             HvNvmeIrqPlan *irq, uint16_t cqid) {
+    if (hv_nvme_cqe_batch_count(cqb) > 0) {
+        struct nvme_cqe_ctx ctx = {nv, cqid};
+        uint16_t spans = hv_nvme_cqe_batch_flush(cqb, &ctx, nvme_cqe_flush_cb);
+        nv->stats.cqe_spans += spans;
+        nv->stats.cqe_bytes += (uint64_t)hv_nvme_cqe_batch_count(cqb) * 16u;
+        hv_nvme_cqe_batch_init(cqb, nv->cq[cqid].tail, nv->cq[cqid].size);
+    }
+
+    uint16_t dirty = hv_nvme_irq_plan_dirty_count(irq);
+    if (dirty > 0) {
+        for (uint16_t i = 0; i < dirty; i++)
+            nv->cq[hv_nvme_irq_plan_dirty_cqid(irq, i)].irq_pending = 1;
+
+        if (hv_pci_msix_enabled(&nv->pci)) {
+            for (uint16_t i = 0; i < dirty; i++)
+                hv_pci_msix_notify(&nv->pci, hv_nvme_irq_plan_dirty_vec(irq, i));
+        } else {
+            nvme_update_intx(nv);
+        }
+        nv->stats.irq_notifies += hv_nvme_irq_plan_notifies(irq);
+        nv->stats.irq_saved += hv_nvme_irq_plan_saved(irq);
+    }
+    hv_nvme_irq_plan_init(irq, hv_pci_msix_enabled(&nv->pci));
+}
+
 static void post_cqe(HvNvme *nv, HvNvmeSq *sq, uint16_t sqid, uint16_t cid, uint32_t dw0, uint16_t status_code) {
     HvNvmeCq *cq = &nv->cq[sq->cqid];
     if (!cq->valid || !cq->size) return;
@@ -118,22 +162,39 @@ static void post_cqe(HvNvme *nv, HvNvmeSq *sq, uint16_t sqid, uint16_t cid, uint
         .cid = cid,
         .status = (uint16_t)((status_code << 1) | (cq->phase & 1)),
     };
-    uint64_t cqe_pa = cq->pa + (uint64_t)cq->tail * 16u;
-    hv_phys_write(nv->m, cqe_pa, &cqe, 16);
+
+    /* Outside a batched drain (standalone fallback): legacy per-entry path. */
+    if (nv->drain_irq == NULL) {
+        uint64_t cqe_pa = cq->pa + (uint64_t)cq->tail * 16u;
+        hv_phys_write(nv->m, cqe_pa, &cqe, 16);
+
+        if (++cq->tail >= cq->size) {
+            cq->tail = 0;
+            cq->phase ^= 1;
+        }
+
+        if (cq->ien) {
+            cq->irq_pending = 1;
+            if (hv_pci_msix_enabled(&nv->pci)) {
+                hv_pci_msix_notify(&nv->pci, cq->irq_vec);
+            } else {
+                nvme_update_intx(nv);
+            }
+        }
+        return;
+    }
+
+    /* Batched drain: stage the CQE, advance the ring, defer the writeback
+     * and the interrupt to nvme_drain_flush(). */
+    hv_nvme_cqe_batch_add(nv->drain_cqb, &cqe);
 
     if (++cq->tail >= cq->size) {
         cq->tail = 0;
         cq->phase ^= 1;
     }
 
-    if (cq->ien) {
-        cq->irq_pending = 1;
-        if (hv_pci_msix_enabled(&nv->pci)) {
-            hv_pci_msix_notify(&nv->pci, cq->irq_vec);
-        } else {
-            nvme_update_intx(nv);
-        }
-    }
+    if (cq->ien)
+        hv_nvme_irq_plan_mark(nv->drain_irq, sq->cqid, cq->irq_vec);
 }
 
 static void pad_ascii(uint8_t *dst, size_t len, const char *s) {
@@ -449,18 +510,67 @@ static void process_io_cmd(HvNvme *nv, HvNvmeSq *sq, uint16_t sqid, const NvmeCm
     post_cqe(nv, sq, sqid, cmd->cid, 0, status);
 }
 
+/* HV_NVME_BATCH=0: one command per read, one CQE write, one interrupt -- the
+   path this device had before batching. Escape hatch if a guest is unhappy with
+   completions arriving in groups. */
+static int nvme_batch_disabled(void) {
+    static int off = -1;
+    if (off < 0) {
+        const char *v = getenv("HV_NVME_BATCH");
+        off = (v && v[0] == '0' && !v[1]);
+    }
+    return off;
+}
+
 static void drain_sq(HvNvme *nv, uint16_t qid) {
     HvNvmeSq *sq = &nv->sq[qid];
     if (!sq->valid || !sq->size) return;
+
+    HvNvmeCqeBatch cqb;
+    HvNvmeIrqPlan irq;
+    HvNvmeCq *cq = &nv->cq[sq->cqid];
+    hv_nvme_cqe_batch_init(&cqb, cq->tail, cq->size);
+    hv_nvme_irq_plan_init(&irq, hv_pci_msix_enabled(&nv->pci));
+    nv->drain_cqb = &cqb;
+    nv->drain_irq = &irq;
+
+    int per_command = nvme_batch_disabled();
     int guard = 0;
     while (sq->head != sq->tail && guard++ < 4096) {
-        NvmeCmd cmd;
-        uint64_t cmd_pa = sq->pa + (uint64_t)sq->head * 64u;
-        if (hv_phys_read(nv->m, cmd_pa, &cmd, 64) != 0) break;
-        if (++sq->head >= sq->size) sq->head = 0;
-        if (qid == 0) process_admin_cmd(nv, sq, &cmd);
-        else process_io_cmd(nv, sq, qid, &cmd);
+        HvNvmeSqPlan plan;
+        hv_nvme_sq_plan(&plan, sq->head, sq->tail, sq->size, per_command ? 1 : HV_NVME_BATCH_MAX);
+        if (plan.total == 0) break;
+
+        uint8_t cmdbuf[HV_NVME_BATCH_MAX * 64u];
+        uint16_t off = 0;
+        int failed = 0;
+        for (uint16_t s = 0; s < plan.nseg; s++) {
+            uint64_t pa = sq->pa + (uint64_t)plan.seg[s].start * 64u;
+            uint32_t bytes = (uint32_t)plan.seg[s].count * 64u;
+            if (hv_phys_read(nv->m, pa, cmdbuf + off, bytes) != 0) {
+                failed = 1;
+                break;
+            }
+            nv->stats.sq_prefetch_reads++;
+            off += (uint16_t)bytes;
+        }
+        if (failed) break;
+
+        for (uint16_t i = 0; i < plan.total; i++) {
+            const NvmeCmd *cmd = (const NvmeCmd *)(cmdbuf + i * 64u);
+            if (++sq->head >= sq->size) sq->head = 0;
+            nv->stats.cmds++;
+            if (qid == 0) process_admin_cmd(nv, sq, cmd);
+            else process_io_cmd(nv, sq, qid, cmd);
+            if (per_command) nvme_drain_flush(nv, &cqb, &irq, sq->cqid);
+        }
+
+        nvme_drain_flush(nv, &cqb, &irq, sq->cqid);
     }
+
+    nvme_drain_flush(nv, &cqb, &irq, sq->cqid);
+    nv->drain_cqb = NULL;
+    nv->drain_irq = NULL;
 }
 
 static void nvme_reset_ctrl(HvNvme *nv) {
@@ -613,4 +723,8 @@ HvNvme *hv_nvme_create(HvMachine *m, HvPcie *bus, HvDisk *disk, const char *seri
     nv->pci.bar_write = nvme_bar_write;
     hv_pcie_attach(bus, &nv->pci);
     return nv;
+}
+
+const HvNvmeBatchStats *hv_nvme_batch_stats(const HvNvme *nv) {
+    return &nv->stats;
 }
