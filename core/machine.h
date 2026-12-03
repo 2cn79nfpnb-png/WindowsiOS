@@ -6,7 +6,9 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "cache_accounting.h"
 #include "jit_region.h"
+#include "slotref.h"
 
 /* Guest physical memory: RAM regions backed by host memory, and MMIO regions
    handled by device callbacks. The fast path only ever sees RAM. */
@@ -33,17 +35,20 @@ typedef struct HvMmio {
     int self_locked;     /* the device takes its own lock (the GIC): no device lock around it */
 } HvMmio;
 
+/* Laid out to stay 64 bytes: this table is sized from the JIT region (one entry
+   per 160 bytes of code, ~3.4 M entries at 512 MB), so every byte here is
+   ~0.5 MB of RAM. Narrow fields first, pointer-sized ones last. */
 typedef struct HvBlock {
-    uint32_t jit_gen; /* full flushes when it was made */
     uint64_t va, pa;
-    uint32_t flags;      /* HV_BLOCK_* state the translation depends on */
-    uint32_t ninsns;
-    uint32_t gen;        /* page_gen of its page when translated */
-    struct HvRam *ram;   /* where its page lives, for a quick staleness check */
-    uint64_t pg;
     uint32_t *code;
+    struct HvRam *ram;   /* where its page lives, for a quick staleness check */
     struct HvBlock *next;
-    uint32_t maker;      /* the CPU that translated it (index + 1; 0: not a CPU, as in tests) */
+    uint32_t gen;        /* page_gen of its page when translated */
+    uint32_t pg;         /* that page's index in ram (a guest RAM is < 4 G pages = 64 TB) */
+    uint32_t flags;      /* HV_BLOCK_* state the translation depends on */
+    uint32_t jit_gen;    /* full flushes when it was made (HV_JIT_POISON checks) */
+    uint16_t ninsns;     /* at most HV_MAX_BLOCK_INSNS (128) */
+    uint16_t maker;      /* the CPU that translated it (index + 1; 0: not a CPU, as in tests) */
 } HvBlock;
 
 #define HV_BLOCK_EL1   1u        /* translated for EL1 (selects tlb[1]) */
@@ -232,9 +237,13 @@ typedef struct HvMachine {
     HvStats stats;
     int chain;               /* block chaining and the indirect-branch cache are enabled */
     uint64_t *slots;         /* chainable exits' targets (0: not chained) */
-    uint32_t **slot_site;    /* the B in each exit's stub that chaining rewrites to jump to the target */
-    uint32_t **slot_stub;    /* what that B goes to while it isn't chained */
-    uint32_t **slot_cond;    /* a conditional branch in a block's hot part that chaining may send straight to the target too */
+    /* Where a chained exit's two patch sites are (the B in its stub, where that
+       B goes while unchained, and the hot part's conditional branch to it), as
+       HV_SREF_* word indexes into the JIT region (slotref.h), not host pointers:
+       four bytes an entry instead of eight, ~80 MB at a 512 MB region. */
+    uint32_t *slot_site;
+    uint32_t *slot_stub;
+    uint32_t *slot_cond;
     /* Exits to another page (see put_branch_exit): the host addend the target
        page's TLB entry must hold for the exit to go straight to the chained
        block (0: a same-page exit), and once chained, the target's physical page
@@ -282,6 +291,14 @@ int hv_machine_init(HvMachine *m, size_t jit_bytes);
 /* The same with JIT memory the host provides (iOS: the region a debugger granted and its writable alias). */
 int hv_machine_init_jit(HvMachine *m, void *rx, void *rw, size_t jit_bytes);
 void hv_machine_free(HvMachine *m);
+/* Bytes the translation cache occupies: the executable region plus every table
+   that indexes it. On iOS this is the number that competes with the guest's RAM,
+   so a device can show it next to jit_used_mb (which counts only the region). */
+size_t hv_machine_cache_bytes(const HvMachine *m);
+/* The same arithmetic without a machine: what a JIT region of `region_bytes`
+   costs in total (the code plus every table sized from it), so the iOS side can
+   size the region against the memory it actually has. */
+size_t hv_cache_bytes_for_region(size_t region_bytes, int ncpus);
 int hv_machine_add_ram(HvMachine *m, uint64_t pa, uint64_t size, void *host, int readonly);
 int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
                         uint64_t (*read)(void *, uint64_t, unsigned),

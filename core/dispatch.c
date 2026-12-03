@@ -743,8 +743,12 @@ static void print_stats(HvCpu *cpu, int force) {
    jump gets a block that just wrote its own page back to the dispatcher. */
 static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
     uint32_t idx = (uint32_t)(slot - m->slots);
-    if (m->gen_checks && (b->jit_gen != m->jit_gen || (m->slot_site[idx] && (uint64_t)(m->slot_site[idx] - m->jit.base) >= m->jit.used)))
-        fprintf(stderr, "hengevm: chain slot %u site %p to rx+%llx va %llx: block gen %u now %u\n", idx, (void *)m->slot_site[idx], (unsigned long long)(b->code - m->jit.base) * 4, (unsigned long long)b->va, b->jit_gen, m->jit_gen);
+    uint32_t *base = m->jit.base;
+    uint32_t sref = m->slot_site[idx]; /* HV_SREF_* word index (slotref.h) */
+    if (m->gen_checks && (b->jit_gen != m->jit_gen || (sref && (uint64_t)(sref - 1u) >= m->jit.used)))
+        fprintf(stderr, "hengevm: chain slot %u site rx+%llx to rx+%llx va %llx: block gen %u now %u\n", idx,
+                (unsigned long long)(sref ? (sref - 1u) * 4ull : 0), (unsigned long long)(b->code - base) * 4,
+                (unsigned long long)b->va, b->jit_gen, m->jit_gen);
     uint64_t xa = m->slot_xa[idx];
     if (xa) {
         /* From another page: only to the block in the physical page the exit's
@@ -760,8 +764,8 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
         m->slot_xpa[idx] = page_pa | 1;
         m->xchained[m->nxchained++] = idx;
         __atomic_store_n(slot, (uint64_t)(uintptr_t)b->code, __ATOMIC_RELEASE);
-        uint32_t *site = m->slot_site[idx];
-        int64_t off = site ? b->code - site : 0;
+        uint32_t *site = hv_sref_at(sref, base);
+        int64_t off = sref ? (int64_t)(b->code - base) - (int64_t)(sref - 1u) : 0;
         if (site && off >= -(1 << 25) && off < (1 << 25)) {
             uint32_t insn = 0x14000000u | (uint32_t)(off & 0x3ffffff);
             hv_jit_write(&m->jit, site, &insn, 4);
@@ -774,14 +778,14 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
     }
     __atomic_store_n(slot, (uint64_t)(uintptr_t)b->code, __ATOMIC_RELEASE);
     /* And the stub's B, when the target is in its range: a direct branch, no load. */
-    uint32_t *site = m->slot_site[slot - m->slots];
-    int64_t off = site ? b->code - site : 0;
+    uint32_t *site = hv_sref_at(sref, base);
+    int64_t off = sref ? (int64_t)(b->code - base) - (int64_t)(sref - 1u) : 0;
     if (site && off >= -(1 << 25) && off < (1 << 25)) {
         uint32_t insn = 0x14000000u | (uint32_t)(off & 0x3ffffff);
         hv_jit_write(&m->jit, site, &insn, 4);
         hv_jit_finish(&m->jit, site, 1);
     }
-    uint32_t *cond = m->slot_cond[idx];
+    uint32_t *cond = hv_sref_at(m->slot_cond[idx], base);
     if (cond) { /* the conditional branch to that stub, too */
         uint32_t insn = *cond;
         if (hv_branch_retarget(&insn, b->code - cond)) {

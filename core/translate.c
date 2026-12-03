@@ -389,8 +389,8 @@ static void put_branch_exit(Emit *e, uint64_t target, int plain) {
     }
     uint64_t *slot = &e->m->slots[slot_index];
     *slot = 0;
-    e->m->slot_site[slot_index] = NULL; /* until placed: what it held is a dropped block's */
-    e->m->slot_cond[slot_index] = NULL;
+    e->m->slot_site[slot_index] = HV_SREF_NONE; /* until placed: what it held is a dropped block's */
+    e->m->slot_cond[slot_index] = HV_SREF_NONE;
     e->m->slot_xa[slot_index] = xa;
     e->m->slot_xpa[slot_index] = 0;
     uint32_t to_exit = ~0u;
@@ -2200,9 +2200,9 @@ int hv_translate_place(HvMachine *m, HvBlock *b) {
     hv_jit_finish(&m->jit, dst, e->nhot);
     b->code = dst;
     for (uint32_t k = 0; k < e->nsite; k++) {
-        m->slot_site[e->site[k].slot] = (e->site[k].cold ? cold : dst) + e->site[k].at;
-        m->slot_stub[e->site[k].slot] = (e->site[k].stub_cold ? cold : dst) + e->site[k].stub;
-        m->slot_cond[e->site[k].slot] = e->site[k].has_cond ? dst + e->site[k].cond_at : NULL;
+        m->slot_site[e->site[k].slot] = hv_sref_of((e->site[k].cold ? cold : dst) + e->site[k].at, m->jit.base);
+        m->slot_stub[e->site[k].slot] = hv_sref_of((e->site[k].stub_cold ? cold : dst) + e->site[k].stub, m->jit.base);
+        m->slot_cond[e->site[k].slot] = e->site[k].has_cond ? hv_sref_of(dst + e->site[k].cond_at, m->jit.base) : HV_SREF_NONE;
     }
     return 0;
 }

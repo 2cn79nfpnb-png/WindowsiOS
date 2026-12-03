@@ -73,6 +73,7 @@ static int init_rest(HvMachine *m) {
     m->slot_site = calloc(m->max_slots, sizeof *m->slot_site);
     m->slot_stub = calloc(m->max_slots, sizeof *m->slot_stub);
     m->slot_cond = calloc(m->max_slots, sizeof *m->slot_cond);
+    if (!hv_sref_fits(m->jit.capacity)) return -1; /* slot references are 32-bit word indexes */
     m->slot_xa = calloc(m->max_slots, sizeof *m->slot_xa);
     m->slot_xpa = calloc(m->max_slots, sizeof *m->slot_xpa);
     m->xchained = calloc(m->max_slots, sizeof *m->xchained);
@@ -256,6 +257,32 @@ void hv_machine_wake(HvMachine *m) {
     if (m->cpu) hv_cpu_wake(m->cpu);
 }
 
+/* cache_accounting.h does this arithmetic for the iOS side without a machine;
+   these keep its constants honest. */
+_Static_assert(sizeof(HvBlock) == HV_ACC_BLOCK_BYTES, "cache accounting: HvBlock size");
+_Static_assert(sizeof(uint64_t) + 3 * sizeof(uint32_t) + 2 * sizeof(uint64_t) + sizeof(uint32_t) == HV_ACC_SLOT_BYTES,
+               "cache accounting: per-exit entry size");
+_Static_assert(HV_BLOCK_HASH == HV_ACC_HASH_BUCKETS, "cache accounting: hash buckets");
+_Static_assert(sizeof(void *) == HV_ACC_POINTER_BYTES, "cache accounting: pointer size");
+_Static_assert((uint64_t)HV_IJC_TABLES * HV_IJC_TABLE_BYTES == HV_ACC_IJC_PER_CPU, "cache accounting: ijc");
+_Static_assert((uint64_t)sizeof(uint64_t) << HV_UCODE_BITS == HV_ACC_UCODE_PER_CPU, "cache accounting: ucode");
+_Static_assert(65536u * 32u == HV_ACC_CIDCHUNKS_PER_CPU, "cache accounting: cid chunks");
+
+size_t hv_machine_cache_bytes(const HvMachine *m) {
+    size_t b = (size_t)m->jit.capacity * sizeof(uint32_t);
+    b += (size_t)m->max_blocks * sizeof(HvBlock);
+    b += (size_t)m->max_slots * (sizeof *m->slots + 3 * sizeof *m->slot_site + 2 * sizeof *m->slot_xa + sizeof *m->xchained);
+    b += sizeof m->hash;
+    for (int i = 0; i < m->ncpus; i++) {
+        const HvPerCpu *p = &m->percpu[i];
+        if (!p->ijc) continue;
+        b += (size_t)HV_IJC_TABLES * HV_IJC_TABLE_BYTES;
+        b += (size_t)sizeof *p->ucode << HV_UCODE_BITS;
+        b += (size_t)65536 * sizeof *p->cid_chunks;
+    }
+    return b;
+}
+
 void hv_machine_free(HvMachine *m) {
     hv_jit_region_close(&m->jit);
     for (int i = 0; i < m->nram; i++) {
@@ -350,9 +377,9 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
         }
         m->slot_xpa[idx] = 0;
         __atomic_store_n(&m->slots[idx], 0, __ATOMIC_RELEASE);
-        uint32_t *site = m->slot_site[idx];
+        uint32_t *site = hv_sref_at(m->slot_site[idx], m->jit.base);
         if (site) {
-            uint32_t insn = 0x14000000u | (uint32_t)((m->slot_stub[idx] - site) & 0x3ffffff); /* back to its stub */
+            uint32_t insn = 0x14000000u | ((uint32_t)hv_sref_delta(m->slot_stub[idx], m->slot_site[idx]) & 0x3ffffff); /* back to its stub */
             hv_jit_write(&m->jit, site, &insn, 4);
             hv_jit_finish(&m->jit, site, 1);
         }
