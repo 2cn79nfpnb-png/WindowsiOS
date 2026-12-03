@@ -98,6 +98,22 @@ uint64_t winios_guest_ram_ceiling(void) {
     return g_ram_ceiling_mb;
 }
 
+/* 翻译缓存开多大：Windows 冷启动会翻几十万条基本块，缓存太小就反复整表刷新，
+   每刷一次所有已翻代码全废。这里按「物理内存 - 客户机 RAM - iOS 自身」的余量给档。 */
+size_t winios_suggested_jit_bytes(void) {
+    uint64_t phys_mem = 0;
+    size_t len = sizeof phys_mem;
+    sysctlbyname("hw.memsize", &phys_mem, &len, NULL, 0);
+    int64_t phys_mb = (int64_t)(phys_mem >> 20);
+    if (phys_mb <= 0) return WINIOS_JIT_DEFAULT_BYTES;
+    int64_t guest_mb = (int64_t)(g_ram_ceiling_mb ? g_ram_ceiling_mb : 3072);
+    int64_t spare = phys_mb - guest_mb - 1024;   /* 1024MB 留给 iOS 进程自身与解码缓冲 */
+    /* 12GB 以上才上 768MB；8GB/6GB 一律 512MB。再大只会让翻译代码常驻内存变多。 */
+    if (spare >= 5120 && phys_mb >= 11000) return (size_t)768 << 20;
+    if (spare >= 1024) return (size_t)512 << 20;
+    return WINIOS_JIT_DEFAULT_BYTES;
+}
+
 static void prealloc_ledger_exempt_ram(void) {
     if (g_guest_ram) return;
     uint64_t phys_mem = 0;

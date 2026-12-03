@@ -175,7 +175,17 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 }
 
 - (BOOL)tryAcquireJIT:(BOOL)detachAfter {
-    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter);
+    /* 先按机型余量要，失败再退回保守档，最后退到最小可用，避免大缓存直接起不来 */
+    size_t preferred = winios_suggested_jit_bytes();
+    size_t ladder[3] = {preferred, (size_t)384 << 20, (size_t)256 << 20};
+    BOOL ok = NO;
+    for (int i = 0; i < 3 && !ok; i++) {
+        if (i > 0 && ladder[i] >= ladder[i - 1]) continue;
+        ok = winios_jit_acquire(ladder[i], detachAfter);
+        if (ok && i > 0) {
+            NSLog(@"winios: JIT fell back to %zu MiB", ladder[i] >> 20);
+        }
+    }
     dispatch_async(_diagQueue, ^{
         [self writeDiagnosticsSnapshot];
     });
