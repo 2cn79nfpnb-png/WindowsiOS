@@ -25,7 +25,7 @@
 
 - 执行环境是 x86_64 Linux、2 核、3 GB、无 Xcode / swiftc / Darwin 头 / ARM64 宿主。`core/*.c` 里含 `msr`/`br` 内联汇编与 Mach 头，**编不出可执行文件**。
 - 因此每个改动都拆成两半：**纯逻辑模块**（不 include `machine.h`，宿主可编可测）+ **接线**（在引擎里调用它）。纯逻辑有 `tests/test_*.c`，`make test-perf` 实跑。
-- 接线部分靠 `make test-host`：`tests/shim` 提供 `TargetConditionals.h` / `mach/*` / `OSCacheControl.h` / Darwin 的 `pthread_*_np` 声明，用 `gcc -Wall -Wextra -fsyntax-only` 把 31 个引擎 C 文件全过一遍，零告警。**它只保证能过编译器和类型检查，不保证 ARM64 代码生成正确，更不保证客户机语义。**
+- 接线部分靠 `make test-host`：`tests/shim` 提供 `TargetConditionals.h` / `mach/*` / `OSCacheControl.h` / Darwin 的 `pthread_*_np` 声明，用 `gcc -Wall -Wextra -fsyntax-only` 把 35 个引擎 C 文件全过一遍（Objective-C、ARM64 汇编与只依赖 Apple SDK 的 4 个文件除外），零告警。**它只保证能过编译器和类型检查，不保证 ARM64 代码生成正确，更不保证客户机语义。**
 - 语义零回归的兜底：磁盘缓存默认关（`HV_DISK_CACHE` 未设置＝今天的行为）；显示脏区在几何异常时退化为整帧；核心改动只改存储表示与内存会计，不改任何分支条件。
 
 ---
@@ -188,7 +188,7 @@
 | 验收项 | 本机（x86_64 Linux） | 真机（iPhone） |
 |---|---|---|
 | 纯逻辑正确性 | `make test-perf`：slotref / cache_accounting / fb_tiles / nvme_batch / iocache 全绿 | — |
-| 引擎可编译性 | `make test-host`：31 个 C 文件 `-Wall -Wextra` 零告警 | `xcodebuild` + 链接 |
+| 引擎可编译性 | `make test-host`：35 个 C 文件 `-Wall -Wextra` 零告警 | `xcodebuild` + 链接 |
 | ARM64 代码生成 | **验不了** | 启动即验：翻译缓存命中、块链跳转、页级失效 |
 | 客户机语义 | **验不了** | 冷启动到桌面、装驱动、跑资源管理器/记事本；`jit_full_flushes` 不涨、无 `hengevm:` 断言输出 |
 | 显示正确性 | fb_tiles 的矩形覆盖性测试（随机改像素 → 矩形必须覆盖） | 桌面动画无残影；`fb_bytes_uploaded/fb_bytes_frame` 明显下降 |
