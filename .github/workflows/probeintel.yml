@@ -1,0 +1,7 @@
+name: probeintel
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: macos-15-intel
+    steps:
+      - run: sw_vers
