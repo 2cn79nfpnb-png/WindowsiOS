@@ -62,8 +62,6 @@ struct DeviceSetupView: View {
 
                 if OnDeviceProvisioner.isCompiledIn { isoProvisionSection }
 
-                }
-
                 Section {
                     Button {
                         vm.startOrRetry()
