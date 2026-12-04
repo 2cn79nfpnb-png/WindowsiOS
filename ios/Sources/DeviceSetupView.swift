@@ -95,9 +95,11 @@ struct DeviceSetupView: View {
                 allowsMultipleSelection: false
             ) { result in
                 guard case .success(let urls) = result, let url = urls.first else { return }
+                // 安全作用域必须一直持有到装机结束：defer 在这里会被立刻执行，
+                // 而真正读盘发生在异步 Task 里，提前释放就会报 "don't have permission to view it"。
                 let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 Task {
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     await provisioner.provision(isoURL: url, into: setup.machineDir)
                 }
             }
