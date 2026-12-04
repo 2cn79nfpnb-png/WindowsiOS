@@ -68,6 +68,8 @@ fetch_unpack() {
 fetch_unpack "$FFI_URL"
 fetch_unpack "$GLIB_URL"
 fetch_unpack "$SLIRP_URL"
+fetch_unpack "$ARCHIVE_URL"
+fetch_unpack "$WIMLIB_URL"
 
 meson_quote() { echo "'$(echo $* | sed "s/ /','/g")'"; }
 
@@ -161,7 +163,7 @@ fi
 if [ ! -f "$STAMPS/libarchive" ]; then
     echo "[build] libarchive-3.7.7"
     ( cd "$SRC/libarchive-3.7.7" \
-      && ./configure --host=aarch64-apple-ios --prefix="$PREFIX" \
+      && ./configure --host=aarch64-apple-darwin --prefix="$PREFIX" \
             --enable-static --disable-shared \
             --disable-bsdtar --disable-bsdcat --disable-bsdcpio --disable-bsdunzip \
             --without-bz2lib --without-lzma --without-zstd --without-lz4 \
@@ -175,7 +177,7 @@ fi
 if [ ! -f "$STAMPS/wimlib" ]; then
     echo "[build] wimlib-1.14.4"
     ( cd "$SRC/wimlib-1.14.4" \
-      && ./configure --host=aarch64-apple-ios --prefix="$PREFIX" \
+      && ./configure --host=aarch64-apple-darwin --prefix="$PREFIX" \
             --enable-static --disable-shared \
             --without-ntfs-3g --without-fuse \
       && make -j"$NCPU" \
