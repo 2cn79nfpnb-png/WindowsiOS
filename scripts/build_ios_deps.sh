@@ -188,6 +188,12 @@ fi
 # Stage headers & static archives into ios/deps/
 rm -rf "$OUT_DEPS/include/slirp"
 cp -R "$PREFIX/include/slirp" "$OUT_DEPS/include/slirp"
+# ISO 装机链路用到的头文件（libarchive / wimlib 装到 $PREFIX/include 根目录）
+for h in archive.h archive_entry.h wimlib.h; do
+    if [ -f "$PREFIX/include/$h" ]; then
+        cp "$PREFIX/include/$h" "$OUT_DEPS/include/$h"
+    fi
+done
 for lib in libslirp.a libglib-2.0.a libintl.a libpcre2-8.a libffi.a libarchive.a libwimlib.a; do
     if [ -f "$PREFIX/lib/$lib" ]; then
         cp "$PREFIX/lib/$lib" "$OUT_DEPS/lib/$lib"
