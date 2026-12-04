@@ -60,6 +60,10 @@ targets:
         PRODUCT_NAME: WindowsiOS
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: $(PROJECT_DIR)/Sources/Native/WindowsiOS-Bridging-Header.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WINIOS_HAVE_WIMLIB
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - $(inherited)
+          - WINIOS_HAVE_WIMLIB=1
         HEADER_SEARCH_PATHS:
           - $(inherited)
           - $(PROJECT_DIR)/../core
@@ -82,6 +86,9 @@ targets:
           - -lffi
           - -lresolv
           - -liconv
+          - -larchive
+          - -lwimlib
+          - -lz
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: SafariServices.framework

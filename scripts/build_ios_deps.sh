@@ -45,6 +45,9 @@ unset PKG_CONFIG_PATH
 FFI_URL="https://github.com/libffi/libffi/releases/download/v3.5.0/libffi-3.5.0.tar.gz"
 GLIB_URL="https://download.gnome.org/sources/glib/2.83/glib-2.83.0.tar.xz"
 SLIRP_URL="https://github.com/utmapp/libslirp/releases/download/v4.9.1-release-mirror/libslirp-v4.9.1.tar.gz"
+# ISO 装机链路：libarchive 读 UDF/ISO9660，wimlib 拆分 install.wim 成 swm
+ARCHIVE_URL="https://www.libarchive.org/downloads/libarchive-3.7.7.tar.gz"
+WIMLIB_URL="https://wimlib.net/downloads/wimlib-1.14.4.tar.gz"
 
 fetch_unpack() {
     local url="$1"
@@ -154,10 +157,36 @@ if [ ! -f "$STAMPS/libslirp" ]; then
     touch "$STAMPS/libslirp"
 fi
 
+# 4. libarchive（只读：UDF 2.01 / ISO9660，Win11 光盘是 UDF bridge）
+if [ ! -f "$STAMPS/libarchive" ]; then
+    echo "[build] libarchive-3.7.7"
+    ( cd "$SRC/libarchive-3.7.7" \
+      && ./configure --host=aarch64-apple-ios --prefix="$PREFIX" \
+            --enable-static --disable-shared \
+            --disable-bsdtar --disable-bsdcat --disable-bsdcpio --disable-bsdunzip \
+            --without-bz2lib --without-lzma --without-zstd --without-lz4 \
+            --without-openssl --without-nettle --without-xml2 --without-expat \
+      && make -j"$NCPU" \
+      && make install ) > "$WORK_DEPS/libarchive.log" 2>&1
+    touch "$STAMPS/libarchive"
+fi
+
+# 5. wimlib（只编库，不要 FUSE/NTFS-3G/libxml2）
+if [ ! -f "$STAMPS/wimlib" ]; then
+    echo "[build] wimlib-1.14.4"
+    ( cd "$SRC/wimlib-1.14.4" \
+      && ./configure --host=aarch64-apple-ios --prefix="$PREFIX" \
+            --enable-static --disable-shared \
+            --without-ntfs-3g --without-fuse \
+      && make -j"$NCPU" \
+      && make install ) > "$WORK_DEPS/wimlib.log" 2>&1
+    touch "$STAMPS/wimlib"
+fi
+
 # Stage headers & static archives into ios/deps/
 rm -rf "$OUT_DEPS/include/slirp"
 cp -R "$PREFIX/include/slirp" "$OUT_DEPS/include/slirp"
-for lib in libslirp.a libglib-2.0.a libintl.a libpcre2-8.a libffi.a; do
+for lib in libslirp.a libglib-2.0.a libintl.a libpcre2-8.a libffi.a libarchive.a libwimlib.a; do
     if [ -f "$PREFIX/lib/$lib" ]; then
         cp "$PREFIX/lib/$lib" "$OUT_DEPS/lib/$lib"
     fi

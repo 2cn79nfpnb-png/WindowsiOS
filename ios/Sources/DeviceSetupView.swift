@@ -16,6 +16,8 @@ struct DeviceSetupView: View {
     @State private var linkTarget: SetupArtifact = .disk
     @State private var linkText = ""
     @State private var showFilesHelp = false
+    @State private var pickingISO = false
+    @ObservedObject private var provisioner = OnDeviceProvisioner.shared
 
     var body: some View {
         NavigationStack {
@@ -58,6 +60,38 @@ struct DeviceSetupView: View {
                     Text("放到 Documents/Machines/Win11。也可以在「文件」App 里直接拖进本 App 的文件夹，效果一样。")
                 }
 
+                if OnDeviceProvisioner.isCompiledIn {
+                    Section {
+                        Button {
+                            pickingISO = true
+                        } label: {
+                            Label("从 Windows ISO 安装", systemImage: "opticaldiscdrive")
+                        }
+                        .disabled(provisioner.running)
+
+                        ForEach(Array(provisioner.steps.enumerated()), id: \.offset) { i, step in
+                            HStack(spacing: 8) {
+                                stepIcon(step.state)
+                                Text(step.title).font(.system(size: 12, design: .monospaced))
+                                Spacer()
+                                if case .failed(let m) = step.state {
+                                    Text(m).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+                                }
+                            }
+                        }
+                        if provisioner.running {
+                            ProgressView(value: provisioner.overallProgress)
+                        }
+                        if let err = provisioner.errorText {
+                            Text(err).font(.footnote).foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text("或 · 在机内从 ISO 装机")
+                    } footer: {
+                        Text("选中官方 Win11 ARM64 ISO 后，本机会自己雕刻 install.wim、拆成 swm、建 12GB 安装介质 installer.img。需要约 20GB 空闲空间，耗时 20–40 分钟。")
+                    }
+                }
+
                 Section {
                     Button {
                         vm.startOrRetry()
@@ -83,6 +117,18 @@ struct DeviceSetupView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $pickingISO,
+                allowedContentTypes: [.data],
+                allowsMultipleSelection: false
+            ) { result in
+                guard case .success(let urls) = result, let url = urls.first else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                Task {
+                    await provisioner.provision(isoURL: url, into: setup.machineDir)
                 }
             }
             .fileImporter(
@@ -132,6 +178,16 @@ struct DeviceSetupView: View {
     }
 
     @ViewBuilder
+    @ViewBuilder
+    private func stepIcon(_ st: OnDeviceProvisioner.ProvisionStep.State) -> some View {
+        switch st {
+        case .pending: Image(systemName: "circle").foregroundStyle(.secondary)
+        case .running: ProgressView().controlSize(.mini)
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        }
+    }
+
     private func artifactRow(_ a: SetupArtifact) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
