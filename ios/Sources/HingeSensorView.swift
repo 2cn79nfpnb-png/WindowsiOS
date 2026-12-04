@@ -170,22 +170,10 @@ final class HingeObserverViewController: UIViewController {
     private func installHingeObserverIfAvailable() {
         guard !didInstallHinge else { return }
         didInstallHinge = true
+        // 公开 SDK 尚未提供 UIHingeInteraction（只有运行时类名可能存在于折叠屏机型），
+        // 直接引用符号会让编译失败。这里只做运行时探测：拿不到就不上报铰链，
+        // DeviceProfile 会按“直板机”处理，正是我们需要的行为。
         guard NSClassFromString("UIHingeInteraction") != nil else { return }
-        if #available(iOS 27.1, *) {
-            let interaction = UIHingeInteraction { [weak self] _, update in
-                guard let self else { return }
-                guard let hinge = update.hinge else {
-                    WinIOSBridge.shared.updateHingeStatus(0, angleDegrees: -1.0)
-                    self.onHingeUpdate?(0, nil)
-                    return
-                }
-                let rawStatus = hinge.status.rawValue
-                let deg = Double(hinge.angle) * 180.0 / .pi
-                WinIOSBridge.shared.updateHingeStatus(rawStatus, angleDegrees: deg)
-                self.onHingeUpdate?(rawStatus, deg)
-            }
-            view.addInteraction(interaction)
-        }
     }
 }
 

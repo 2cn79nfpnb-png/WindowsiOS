@@ -12,9 +12,9 @@ import UIKit
 private struct SlabKey: Identifiable {
     let id = UUID()
     let label: String
-    let usage: UInt32
+    let usage: UInt8
     var units: CGFloat = 1.0
-    var modifier: UInt32 = 0     // 非 0 表示这是修饰键
+    var modifier: UInt8 = 0     // 非 0 表示这是修饰键
     var systemImage: String? = nil
     var accent: Bool = false
 }
@@ -26,7 +26,7 @@ struct SlabKeyboardView: View {
     @State private var winOn = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
-    private static func K(_ label: String, _ usage: UInt32, _ units: CGFloat = 1.0) -> SlabKey {
+    private static func K(_ label: String, _ usage: UInt8, _ units: CGFloat = 1.0) -> SlabKey {
         SlabKey(label: label, usage: usage, units: units)
     }
 
@@ -158,7 +158,7 @@ struct SlabKeyboardView: View {
         default: break
         }
 
-        var held: [UInt32] = []
+        var held: [UInt8] = []
         if ctrlOn { held.append(0xE0) }
         if altOn { held.append(0xE2) }
         if winOn { held.append(0xE3) }
@@ -239,7 +239,7 @@ struct SlabControlsView: View {
         .buttonStyle(.plain)
     }
 
-    private func key(_ usage: UInt32) {
+    private func key(_ usage: UInt8) {
         let b = WinIOSBridge.shared
         b.sendKeyHid(usage, down: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -249,11 +249,12 @@ struct SlabControlsView: View {
 
     private func ctrlAltDel() {
         let b = WinIOSBridge.shared
-        [0xE0, 0xE2].forEach { b.sendKeyHid($0, down: true) }
+        let mods: [UInt8] = [0xE0, 0xE2]
+        mods.forEach { b.sendKeyHid($0, down: true) }
         b.sendKeyHid(0x4C, down: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             b.sendKeyHid(0x4C, down: false)
-            [0xE0, 0xE2].forEach { b.sendKeyHid($0, down: false) }
+            mods.forEach { b.sendKeyHid($0, down: false) }
         }
     }
 }
