@@ -60,36 +60,8 @@ struct DeviceSetupView: View {
                     Text("放到 Documents/Machines/Win11。也可以在「文件」App 里直接拖进本 App 的文件夹，效果一样。")
                 }
 
-                if OnDeviceProvisioner.isCompiledIn {
-                    Section {
-                        Button {
-                            pickingISO = true
-                        } label: {
-                            Label("从 Windows ISO 安装", systemImage: "opticaldiscdrive")
-                        }
-                        .disabled(provisioner.running)
+                if OnDeviceProvisioner.isCompiledIn { isoProvisionSection }
 
-                        ForEach(Array(provisioner.steps.enumerated()), id: \.offset) { i, step in
-                            HStack(spacing: 8) {
-                                stepIcon(step.state)
-                                Text(step.title).font(.system(size: 12, design: .monospaced))
-                                Spacer()
-                                if case .failed(let m) = step.state {
-                                    Text(m).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
-                                }
-                            }
-                        }
-                        if provisioner.running {
-                            ProgressView(value: provisioner.overallProgress)
-                        }
-                        if let err = provisioner.errorText {
-                            Text(err).font(.footnote).foregroundStyle(.red)
-                        }
-                    } header: {
-                        Text("或 · 在机内从 ISO 装机")
-                    } footer: {
-                        Text("选中官方 Win11 ARM64 ISO 后，本机会自己雕刻 install.wim、拆成 swm、建 12GB 安装介质 installer.img。需要约 20GB 空闲空间，耗时 20–40 分钟。")
-                    }
                 }
 
                 Section {
@@ -177,9 +149,42 @@ struct DeviceSetupView: View {
         }
     }
 
+
     @ViewBuilder
+    private var isoProvisionSection: some View {
+        Section {
+            Button {
+                pickingISO = true
+            } label: {
+                Label("从 Windows ISO 安装", systemImage: "opticaldiscdrive")
+            }
+            .disabled(provisioner.running)
+
+            ForEach(Array(provisioner.steps.enumerated()), id: \.offset) { _, step in
+                HStack(spacing: 8) {
+                    stepIcon(step.state)
+                    Text(step.title).font(.system(size: 12, design: .monospaced))
+                    Spacer()
+                    if case .failed(let m) = step.state {
+                        Text(m).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+                    }
+                }
+            }
+            if provisioner.running {
+                ProgressView(value: provisioner.overallProgress)
+            }
+            if let err = provisioner.errorText {
+                Text(err).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text("或 · 在机内从 ISO 装机")
+        } footer: {
+            Text("选中官方 Win11 ARM64 ISO 后，本机会自己雕刻 install.wim、拆成 swm、建 12GB 安装介质 installer.img。需要约 20GB 空闲空间，耗时 20–40 分钟。")
+        }
+    }
+
     @ViewBuilder
-    private func stepIcon(_ st: OnDeviceProvisioner.ProvisionStep.State) -> some View {
+    private func stepIcon(_ st: ProvisionStep.State) -> some View {
         switch st {
         case .pending: Image(systemName: "circle").foregroundStyle(.secondary)
         case .running: ProgressView().controlSize(.mini)

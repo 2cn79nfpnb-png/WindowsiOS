@@ -104,7 +104,7 @@ final class OnDeviceProvisioner: ObservableObject {
         // 5) 建盘 + 塞引导文件、boot.wim、install*.swm、Autounattend.xml
         mark(3, .running)
         let media = dir.appendingPathComponent("installer.img")
-        try buildMedia(at: media,
+        try Self.buildMedia(at: media,
                        bootEfi: try iso.data("efi/boot/bootaa64.efi"),
                        bootWim: bootWim,
                        swms: swms,
@@ -327,7 +327,7 @@ final class IsoImage {
                 let n = buf.withUnsafeMutableBytes { raw -> Int in
                     archive_read_data(a, raw.baseAddress, raw.count)
                 }
-                if n < 0 { throw NSError(domain: "Iso", code: Int32(n), userInfo: [NSLocalizedDescriptionKey: "读 \(inner) 出错"]) }
+                if n < 0 { throw NSError(domain: "Iso", code: Int(n), userInfo: [NSLocalizedDescriptionKey: "读 \(inner) 出错"]) }
                 if n == 0 { break }
                 out.write(Data(buf[0..<n]))
                 written += Int64(n)
@@ -445,7 +445,7 @@ enum WimEditor {
         guard wimlib_global_init(0) == 0 else {
             throw NSError(domain: "Wim", code: -1, userInfo: [NSLocalizedDescriptionKey: "wimlib 初始化失败"])
         }
-        defer { wimlib_global_exit() }
+        defer { wimlib_global_cleanup() }
 
         let out = dir.appendingPathComponent("install.swm")
         try? FileManager.default.removeItem(at: out)
@@ -454,14 +454,14 @@ enum WimEditor {
         var opened: OpaquePointer?
         let openRC = wim.path.withCString { wimlib_open_wim($0, 0, &opened) }
         guard openRC == 0, let w = opened else {
-            throw NSError(domain: "Wim", code: Int32(openRC),
+            throw NSError(domain: "Wim", code: Int(openRC),
                           userInfo: [NSLocalizedDescriptionKey: "打开 install.wim 失败（\(openRC)）"])
         }
         defer { _ = wimlib_free(w) }
 
         let rc = out.path.withCString { wimlib_split(w, $0, UInt64(chunkBytes), 0) }
         guard rc == 0 else {
-            throw NSError(domain: "Wim", code: Int32(rc),
+            throw NSError(domain: "Wim", code: Int(rc),
                           userInfo: [NSLocalizedDescriptionKey: "wimlib_split 失败（\(rc)）"])
         }
         // install.swm / install2.swm / install3.swm …
