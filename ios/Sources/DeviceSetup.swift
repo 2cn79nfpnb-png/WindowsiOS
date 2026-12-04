@@ -178,10 +178,14 @@ final class DeviceSetup: ObservableObject {
             guard size >= 1 << 20, size <= 128 << 20 else {
                 throw err("code.fd 大小异常（\(size) 字节），应为 64MB 级固件")
             }
-            // EDK2 固件里必然出现 "ArmVirtQemu" 或 PE 头；这里只做 PE 魔数检查
+            // EDK2 发布的 AAVMF_CODE.fd / QEMU_EFI.fd 是 FD 封装（0x0004 0x0014 开头，
+            // 内部 firmware volume 约在 0x1000 处、PEI 的 PE 镜像更靠后），并不以 MZ 开头。
+            // 只认 MZ 会把官方固件误判为非法，所以 FD 与 PE 两种头都放行。
             let head = try FileHandle(forReadingFrom: p).read(upToCount: 2)
-            guard head?.first == 0x4D, head?.last == 0x5A else {
-                throw err("code.fd 不是 PE 镜像（缺少 MZ 头）")
+            let isPE = head?.first == 0x4D && head?.last == 0x5A
+            let isFD = head?.first == 0x00 && head?.last == 0x04
+            guard isPE || isFD else {
+                throw err("code.fd 既不是 EDK2 固件（FD 头）也不是 PE 镜像")
             }
         case .varsFD:
             guard size >= 1 << 20 else { throw err("vars.fd 过小") }
