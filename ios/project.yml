@@ -87,7 +87,7 @@ targets:
           - -lresolv
           - -liconv
           - -larchive
-          - -lwimlib
+          - -lwim
           - -lz
     dependencies:
       - sdk: AVFoundation.framework

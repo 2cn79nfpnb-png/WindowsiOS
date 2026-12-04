@@ -194,7 +194,7 @@ for h in archive.h archive_entry.h wimlib.h; do
         cp "$PREFIX/include/$h" "$OUT_DEPS/include/$h"
     fi
 done
-for lib in libslirp.a libglib-2.0.a libintl.a libpcre2-8.a libffi.a libarchive.a libwimlib.a; do
+for lib in libslirp.a libglib-2.0.a libintl.a libpcre2-8.a libffi.a libarchive.a libwim.a; do
     if [ -f "$PREFIX/lib/$lib" ]; then
         cp "$PREFIX/lib/$lib" "$OUT_DEPS/lib/$lib"
     fi
