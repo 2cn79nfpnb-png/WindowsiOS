@@ -32,6 +32,11 @@ struct CarvedWim {
     let bootIndex: UInt32
 }
 
+private func provisionErr(_ msg: String) -> NSError {
+    NSError(domain: "Provision", code: -1,
+            userInfo: [NSLocalizedDescriptionKey: msg])
+}
+
 @MainActor
 final class OnDeviceProvisioner: ObservableObject {
 
@@ -87,7 +92,7 @@ final class OnDeviceProvisioner: ObservableObject {
         let free = Self.availableFreeBytes(dir)
         let need: UInt64 = (12 << 30) + (1 << 30)
         guard free >= need else {
-            throw Self.err("磁盘空间不足：需要约 \(Self.mib(need)) MiB，本机剩余 \(Self.mib(free)) MiB。请先清理机器目录。")
+            throw provisionErr("磁盘空间不足：需要约 \(Self.mib(need)) MiB，本机剩余 \(Self.mib(free)) MiB。请先清理机器目录。")
         }
 
         // 1) 打开 ISO 并扫描其中所有 WIM/ESD 镜像
@@ -99,21 +104,21 @@ final class OnDeviceProvisioner: ObservableObject {
         mark(1, .running)
         let carved = try iso.carveWims { p in self.overallProgress = p * 0.25 }
         guard !carved.isEmpty else {
-            throw Self.err("ISO 内没扫到任何 WIM/ESD 镜像（MSWIM 头）。这通常不是标准 Windows 安装 ISO：第三方重打包、改成 ESD 之外的容器、或镜像被切碎时，手机侧无法解析，请改用已置备的磁盘镜像。")
+            throw provisionErr("ISO 内没扫到任何 WIM/ESD 镜像（MSWIM 头）。这通常不是标准 Windows 安装 ISO：第三方重打包、改成 ESD 之外的容器、或镜像被切碎时，手机侧无法解析，请改用已置备的磁盘镜像。")
         }
 
         let (installWims, bootWim) = Self.classify(carved: carved)
         guard let installFirst = installWims.first else {
-            throw Self.err("没找到 install 镜像。候选：\(Self.describe(carved))")
+            throw provisionErr("没找到 install 镜像。候选：\(Self.describe(carved))")
         }
         guard installFirst.bytes >= 80 << 20 else {
-            throw Self.err("最大镜像只有 \(Self.mib(installFirst.bytes)) MiB，不像 install.wim。候选：\(Self.describe(carved))")
+            throw provisionErr("最大镜像只有 \(Self.mib(installFirst.bytes)) MiB，不像 install.wim。候选：\(Self.describe(carved))")
         }
         guard let boot = bootWim else {
-            throw Self.err("ISO 里没识别到 boot.wim（WinPE 引导镜像）。候选：\(Self.describe(carved))")
+            throw provisionErr("ISO 里没识别到 boot.wim（WinPE 引导镜像）。候选：\(Self.describe(carved))")
         }
         if boot.bytes < 20 << 20 || boot.bytes > 2 << 30 {
-            throw Self.err("boot.wim 候选大小异常（\(Self.mib(boot.bytes)) MiB）。候选：\(Self.describe(carved))")
+            throw provisionErr("boot.wim 候选大小异常（\(Self.mib(boot.bytes)) MiB）。候选：\(Self.describe(carved))")
         }
 
         // 3) 搬出文件：单文件 → install.wim；原 ISO 已是分卷 → 直接落成 install*.swm
@@ -155,7 +160,7 @@ final class OnDeviceProvisioner: ObservableObject {
             for s in swms {
                 guard let attr = try? FileManager.default.attributesOfItem(atPath: s.path),
                       let n = attr[.size] as? NSNumber, n.uint64Value > 0 else {
-                    throw Self.err("分卷 \(s.lastPathComponent) 为空，ISO 镜像布局不完整")
+                    throw provisionErr("分卷 \(s.lastPathComponent) 为空，ISO 镜像布局不完整")
                 }
             }
         }
@@ -172,7 +177,7 @@ final class OnDeviceProvisioner: ObservableObject {
             efiData = try iso.data(candidates: Self.efiCandidates)
         } catch {
             let entries = (try? iso.listEntries()) ?? []
-            throw Self.err("找不到 BOOTAA64.EFI。尝试路径：\(Self.efiCandidates.joined(separator: "、"))；ISO 可见条目（前 20）：\(entries.prefix(20).joined(separator: ", "))")
+            throw provisionErr("找不到 BOOTAA64.EFI。尝试路径：\(Self.efiCandidates.joined(separator: "、"))；ISO 可见条目（前 20）：\(entries.prefix(20).joined(separator: ", "))")
         }
 
         // 7) 建盘 + 塞引导文件、boot.wim、install*.swm、Autounattend.xml
@@ -285,11 +290,6 @@ final class OnDeviceProvisioner: ObservableObject {
         try? FileManager.default.removeItem(at: u)
     }
 
-    static func err(_ msg: String) -> NSError {
-        NSError(domain: "Provision", code: -1,
-                userInfo: [NSLocalizedDescriptionKey: msg])
-    }
-
     private func mark(_ i: Int, _ s: ProvisionStep.State) {
         guard steps.indices.contains(i) else { return }
         steps[i].state = s
@@ -369,7 +369,7 @@ final class IsoImage {
         let attrs = try FileManager.default.attributesOfItem(atPath: u.path)
         size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         guard size > 64 << 20 else {
-            throw OnDeviceProvisioner.err("ISO 太小（\(size) 字节），不像安装盘")
+            throw provisionErr("ISO 太小（\(size) 字节），不像安装盘")
         }
         url = u
     }
@@ -385,18 +385,18 @@ final class IsoImage {
         for c in candidates {
             if let d = try? extractData(c) { return d }
         }
-        throw OnDeviceProvisioner.err("找不到候选 EFI")
+        throw provisionErr("找不到候选 EFI")
     }
 
     func listEntries() throws -> [String] {
         guard let a = archive_read_new() else {
-            throw OnDeviceProvisioner.err("archive_read_new 失败")
+            throw provisionErr("archive_read_new 失败")
         }
         defer { archive_read_free(a) }
         archive_read_support_filter_all(a)
         archive_read_support_format_iso9660(a)
         guard archive_read_open_filename(a, url.path, 1 << 20) == ARCHIVE_OK else {
-            throw OnDeviceProvisioner.err("打不开 ISO")
+            throw provisionErr("打不开 ISO")
         }
         var entries: [String] = []
         var entry: OpaquePointer?
@@ -410,13 +410,13 @@ final class IsoImage {
 
     private func extractData(_ inner: String, progress: (Double) -> Void = { _ in }) throws -> Data {
         guard let a = archive_read_new() else {
-            throw OnDeviceProvisioner.err("archive_read_new 失败")
+            throw provisionErr("archive_read_new 失败")
         }
         defer { archive_read_free(a) }
         archive_read_support_filter_all(a)
         archive_read_support_format_iso9660(a)
         guard archive_read_open_filename(a, url.path, 1 << 20) == ARCHIVE_OK else {
-            throw OnDeviceProvisioner.err("打不开 ISO")
+            throw provisionErr("打不开 ISO")
         }
 
         let want = Self.normalize(inner)
@@ -436,7 +436,7 @@ final class IsoImage {
                 let n = buf.withUnsafeMutableBytes { raw -> Int in
                     archive_read_data(a, raw.baseAddress, raw.count)
                 }
-                if n < 0 { throw OnDeviceProvisioner.err("读 \(inner) 出错（\(n)）") }
+                if n < 0 { throw provisionErr("读 \(inner) 出错（\(n)）") }
                 if n == 0 { break }
                 out.append(contentsOf: buf[0..<n])
                 written += Int64(n)
@@ -445,7 +445,7 @@ final class IsoImage {
             progress(1.0)
             return out
         }
-        throw OnDeviceProvisioner.err("ISO 里找不到 \(inner)")
+        throw provisionErr("ISO 里找不到 \(inner)")
     }
 
     private static func normalize(_ p: String) -> String {
@@ -468,7 +468,7 @@ final class IsoImage {
     func carveWims(progress: ((Double) -> Void)? = nil) throws -> [CarvedWim] {
         let magic = Data([0x4D, 0x53, 0x57, 0x49, 0x4D, 0x00, 0x00, 0x00])   // "MSWIM\0\0\0"
         guard let fh = FileHandle(forReadingAtPath: url.path) else {
-            throw OnDeviceProvisioner.err("打不开 ISO")
+            throw provisionErr("打不开 ISO")
         }
         defer { try? fh.close() }
 
@@ -553,13 +553,13 @@ final class IsoImage {
 
     func copy(_ wim: CarvedWim, to dst: URL, progress: (Double) -> Void) throws {
         guard let inFH = FileHandle(forReadingAtPath: url.path) else {
-            throw OnDeviceProvisioner.err("打不开 ISO")
+            throw provisionErr("打不开 ISO")
         }
         defer { try? inFH.close() }
         try? FileManager.default.removeItem(at: dst)
         FileManager.default.createFile(atPath: dst.path, contents: nil)
         guard let out = FileHandle(forWritingAtPath: dst.path) else {
-            throw OnDeviceProvisioner.err("写不了 \(dst.lastPathComponent)")
+            throw provisionErr("写不了 \(dst.lastPathComponent)")
         }
         defer { try? out.close() }
         try inFH.seek(toOffset: wim.offset)
@@ -569,7 +569,7 @@ final class IsoImage {
         while left > 0 {
             let n = min(left, 4 << 20)
             guard let b = try inFH.read(upToCount: Int(n)), !b.isEmpty else {
-                throw OnDeviceProvisioner.err("ISO 读中断")
+                throw provisionErr("ISO 读中断")
             }
             out.write(b)
             done += UInt64(b.count)
@@ -614,14 +614,14 @@ enum WimEditor {
         oldSwm.forEach { Self.removeQuiet($0) }
 
         guard wimlib_global_init(0) == 0 else {
-            throw OnDeviceProvisioner.err("wimlib 初始化失败")
+            throw provisionErr("wimlib 初始化失败")
         }
         defer { wimlib_global_cleanup() }
 
         var opened: OpaquePointer?
         let openRC = wim.path.withCString { wimlib_open_wim($0, 0, &opened) }
         guard openRC == 0, let w = opened else {
-            throw OnDeviceProvisioner.err("打开 install.wim 失败（错误码 \(openRC)）")
+            throw provisionErr("打开 install.wim 失败（错误码 \(openRC)）")
         }
         defer { wimlib_free(w) }
 
@@ -631,19 +631,19 @@ enum WimEditor {
             let partials = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
                 .filter { $0.pathExtension.lowercased() == "swm" } ?? []
             partials.forEach { Self.removeQuiet($0) }
-            throw OnDeviceProvisioner.err("拆分 install 镜像失败（错误码 \(rc)）。若源镜像为 ESD 固态压缩，wimlib 可能无法拆分，请换用标准 install.wim 或在电脑端置备。")
+            throw provisionErr("拆分 install 镜像失败（错误码 \(rc)）。若源镜像为 ESD 固态压缩，wimlib 可能无法拆分，请换用标准 install.wim 或在电脑端置备。")
         }
 
         let parts = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension.lowercased() == "swm" } ?? []
         guard !parts.isEmpty else {
-            throw OnDeviceProvisioner.err("没有生成 swm 分卷")
+            throw provisionErr("没有生成 swm 分卷")
         }
         for p in parts {
             guard let n = (try? fm.attributesOfItem(atPath: p.path))?[.size] as? NSNumber,
                   n.uint64Value > 0 else {
                 Self.removeQuiet(p)
-                throw OnDeviceProvisioner.err("分卷 \(p.lastPathComponent) 为空，拆分不完整")
+                throw provisionErr("分卷 \(p.lastPathComponent) 为空，拆分不完整")
             }
         }
         return parts.sorted { lhs, rhs in
