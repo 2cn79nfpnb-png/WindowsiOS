@@ -176,6 +176,9 @@ struct DeviceSetupView: View {
             if let err = provisioner.errorText {
                 Text(err).font(.footnote).foregroundStyle(.red)
             }
+            if let note = provisioner.note {
+                Text(note).font(.footnote).foregroundStyle(.orange)
+            }
         } header: {
             Text("或 · 在机内从 ISO 装机")
         } footer: {
