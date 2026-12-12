@@ -22,6 +22,16 @@ struct ProvisionStep {
     enum State { case pending, running, done, failed(String) }
 }
 
+/// 从 ISO 雕刻出的一个 WIM/ESD 镜像（含分卷 SWM 的某一卷）。
+struct CarvedWim {
+    let offset: UInt64
+    let bytes: UInt64
+    let partNumber: UInt16
+    let totalParts: UInt16
+    let imageCount: UInt32
+    let bootIndex: UInt32
+}
+
 @MainActor
 final class OnDeviceProvisioner: ObservableObject {
 
@@ -75,7 +85,7 @@ final class OnDeviceProvisioner: ObservableObject {
     private func runPipeline(isoURL: URL, dir: URL) async throws {
         // 预飞：磁盘空间。安装介质 12 GiB，外加 install 镜像暂存与余量。
         let free = Self.availableFreeBytes(dir)
-        let need = (12 << 30) + (1 << 30)
+        let need: UInt64 = (12 << 30) + (1 << 30)
         guard free >= need else {
             throw Self.err("磁盘空间不足：需要约 \(Self.mib(need)) MiB，本机剩余 \(Self.mib(free)) MiB。请先清理机器目录。")
         }
@@ -267,14 +277,15 @@ final class OnDeviceProvisioner: ObservableObject {
 
     private static func availableFreeBytes(_ dir: URL) -> UInt64 {
         let vals = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return vals?.volumeAvailableCapacityForImportantUsage?.uint64Value ?? 0
+        let n = vals?.volumeAvailableCapacityForImportantUsage ?? 0
+        return UInt64(max(0, n))
     }
 
     private static func removeQuiet(_ u: URL) {
         try? FileManager.default.removeItem(at: u)
     }
 
-    private static func err(_ msg: String) -> NSError {
+    static func err(_ msg: String) -> NSError {
         NSError(domain: "Provision", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: msg])
     }
@@ -427,7 +438,7 @@ final class IsoImage {
                 }
                 if n < 0 { throw OnDeviceProvisioner.err("读 \(inner) 出错（\(n)）") }
                 if n == 0 { break }
-                out.append(buf[0..<n])
+                out.append(contentsOf: buf[0..<n])
                 written += Int64(n)
                 progress(total > 0 ? min(1.0, Double(written) / Double(total)) : 0)
             }
@@ -445,15 +456,6 @@ final class IsoImage {
     }
 
     // MARK: - 特征码雕刻：把 UDF 里的 WIM/ESD 整段搬出来
-
-    struct CarvedWim {
-        let offset: UInt64
-        let bytes: UInt64
-        let partNumber: UInt16
-        let totalParts: UInt16
-        let imageCount: UInt32
-        let bootIndex: UInt32
-    }
 
     /// 单次顺序扫描，找出所有合法 WIM 头（不重复计数）。
     /// 头布局（wimlib `wim_header_disk`，packed 208 字节）：
@@ -621,7 +623,7 @@ enum WimEditor {
         guard openRC == 0, let w = opened else {
             throw OnDeviceProvisioner.err("打开 install.wim 失败（错误码 \(openRC)）")
         }
-        defer { _ = wimlib_free(w) }
+        defer { wimlib_free(w) }
 
         let out = dir.appendingPathComponent("install.swm")
         let rc = out.path.withCString { wimlib_split(w, $0, UInt64(chunkBytes), 0) }
