@@ -1,0 +1,136 @@
+# WindowsiOS 手机端使用指南
+
+适用范围：直板 iPhone / iPad，无 Mac、无 USB 直通，全程在机内完成导入、置备与启动。
+配套产物：未签名 IPA（GitHub Actions `Build unsigned IPA` 出包）、EDK2 AAVMF 固件 `code.fd`、NVRAM 模板 `vars.fd`。
+
+---
+
+## 0. 前置条件
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| 设备 | iPhone / iPad，iOS 14 起 | 直板机走 slab 全屏布局；折叠机走 Duo 布局 |
+| 签名 | TrollStore（首选）/ Esign / SignTools | 免费 Apple ID 自签证书 7 天过期，最多 3 个 App ID |
+| 开发者模式 | 设置 → 隐私与安全性 → 开发者模式，重启 | 不开装不上调试态 App |
+| JIT 工具 | StikDebug / StikJIT 一类，完成一次配对 | 没有调试器 attach，VM 不会启动（只停在 Waiting for debugger） |
+| 磁盘空间 | ≥ 20 GB 空闲 | 安装介质 12 GiB + install 镜像暂存 + 余量；空间不足会在开跑前拦截 |
+| 内存档位 | 6GB 封顶 2.5GB 客户机；8GB 封顶 3.5GB；12GB 可到 4.5GB | 低于 3GB 客户机时 vCPU 自动降到 2 |
+
+> 仓库不附带任何 Windows 镜像。ISO / 系统盘需自行获取并持有授权。
+
+## 1. 安装 IPA
+
+1. 从 Actions 页下载产物 `WindowsiOS-unsigned.ipa`（手机浏览器可直接下载，得到 zip 后用「文件」App 解开）。
+2. 用 TrollStore / Esign / SignTools 安装。
+3. 打开系统「开发者模式」并重启。
+4. 装好 JIT 工具并完成配对；App 首次启动会自动拉起一次 JIT attach。
+
+## 2. 两条装机路线
+
+机器目录：`App 沙盒/Documents/Machines/Win11/`，可通过「文件」App → 我的 iPhone → Windows 11 直接拖拽文件进去。
+
+### 路线 A：导入已置备镜像（最稳，今天可用）
+
+需要三个文件：
+
+| 文件名 | 大小 | 作用 | 校验规则 |
+|---|---|---|---|
+| `code.fd` | 64 MB | EDK2 ArmVirtQemu AARCH64 只读固件 | 1–128 MiB，FD 头（`00 04`）或 PE（MZ）头 |
+| `vars.fd` | 64 MB | UEFI NVRAM 变量区 | ≥1 MiB；没有现成文件时 App 可一键生成全零模板 |
+| `windows11.hvsparse` | ~10 GB | 已置备的 Windows 11 ARM64 系统盘（HVSPARSE 稀疏包） | >1 GB，magic `HVSPARSE` |
+
+导入方式三选一：
+
+- **文件 App 拖拽**：USB / iCloud Drive 拖进 `Machines/Win11`。
+- **App 内「从链接下载」**：填直链（OSS / S3 / R2 均可），App 流式下载并按上表规则校验。
+- **AirDrop**：从其他 Apple 设备空投到本 App。
+
+三个文件齐了 → 装机向导 → 第 1 步启用 JIT → 回 App 自动 attach → 第 3 步「启动 Windows」。
+
+### 路线 B：机内从 ISO 自建（本版已接通并加固）
+
+给一个 Windows 11 ARM64 ISO，App 自己雕刻镜像、拆 swm、自建安装介质，再由 WinPE 在模拟器里分区、DISM 落地、bcdboot 建引导。
+
+**准备 ISO**：优先微软官方零售 / 多版本 ISO。第三方精简版、ESD 固态压缩、被打散的镜像可能解析失败（见第 6 节）。
+
+**操作步骤**：
+
+1. 装机向导 → 「从 Windows ISO 安装」→ 在文件选择器里选 ISO。
+   - 首次选择会弹系统权限；授权作用域会一直持有到装机结束，中途不要杀进程。
+2. 流水线六步，进度条实时刷新：
+
+   | 步骤 | 做什么 | 失败时的典型报错 |
+   |---|---|---|
+   | 读取 ISO（空间预飞 + 扫描镜像） | 校验 ISO 大小、检查剩余空间、扫描 `MSWIM` 头 | 「磁盘空间不足」「没扫到任何 WIM/ESD 镜像」 |
+   | 识别 boot.wim / install.wim | 按大小 + 分卷号分类；支持 ISO 内已分卷 SWM | 「没识别到 boot.wim」「镜像大小异常」 |
+   | 拆 install 镜像为 <4 GiB swm | wimlib 拆成 `install.swm` / `install2.swm`…；失败回滚半成品 | 「拆分 install 镜像失败」「分卷为空」 |
+   | 建 disk1：GPT + FAT32 | 纯 C 写分区表与 FAT32（`installer.img`，12 GiB） | 镜像空间不足 |
+   | 写入引导文件、boot.wim、install*.swm、应答文件 | 落 `BOOTAA64.EFI`、`sources/boot.wim`、`sources/install*.swm`、根目录 `Autounattend.xml` | 「找不到 BOOTAA64.EFI」 |
+   | 生成首启 vars.fd | 有内置模板才写；否则保留你已导入的 `vars.fd` | 「未内置 vars-template.fd」 |
+
+3. 产物落在 `Machines/Win11/`：
+
+   | 文件 | 说明 |
+   |---|---|
+   | `installer.img` | 12 GiB 安装介质（disk1，WinPE 引导盘） |
+   | `boot.wim` | WinPE 引导镜像，已打进介质 |
+   | `install.swm` / `install2.swm`… | 拆分后的 install 分卷，已打进介质 |
+   | `Autounattend.xml` | 无人值守应答：EFI 300MB + MSR 16MB + 其余 NTFS，装到磁盘 0，`INDEX=1` |
+   | `vars.fd` | NVRAM（模板或你导入的） |
+
+4. 启动模拟器，UEFI 从安装介质引导进 WinPE；应答文件自动完成分区、落地镜像、写引导。跑完 `wpeutil shutdown` 后关机。
+
+## 3. 装机后的首启与切盘
+
+- 安装介质是 `disk1`，目标系统盘是 `disk0`。首启需 UEFI 引导到 NVMe#1；WinPE 跑完 `bcdboot` 会把引导写回 `disk0`。
+- 装完关机后，在 App 里切回主盘启动，正常进 Windows OOBE。
+- 应答文件已做：隐藏 EULA、免联网账户、`ProtectYourPC=3`；OOBE 阶段仍需按界面提示建本地账户。
+- 多镜像版本的 ISO：固定装 `INDEX=1`，界面会用橙色提示镜像数量；想装别的版本需换源镜像。
+
+## 4. 直板机按键 / 入口速查
+
+| 位置 | 功能 |
+|---|---|
+| 底部悬浮胶囊 | `Esc` / `Tab` / `Win` / `Ctrl+Alt+Del` / 旋转 / 键盘 |
+| 弹出键盘 | 粘滞 `Ctrl` `Alt` `Win`（点一下常亮，再点取消）、单次 `Shift`、方向键、`Del` |
+| 旋转按钮 | 走场景方向控制；系统方向锁打开时也能转 |
+| 触摸屏 | 屏幕直接当触控板 / 触摸板点击；不启用折叠机那套玻璃触控板 |
+
+## 5. 运行中的注意事项
+
+- 首次装机 20–70 分钟：App 已禁用锁屏，但切后台超过约 30 秒会被系统挂起，全程留在前台。
+- JIT 工具跨版本易碎：系统升级后调试接口可能失效，App 只显示 Waiting for debugger，VM 不会启动也不会崩；换对应版本的 JIT 工具或等工具更新。
+- 3D 加速不可用：Windows 客户机在 iOS 上跑不了 WDDM 驱动（需 EV 签名），仅有 virtio-gpu 2D；别指望跑 3D 游戏或桌面合成特效。
+- 客户机内存受 `os_proc_available_memory()` 与机型物理内存双重约束，档位 4608 / 4096 / 3584 / 3072 / 2560 / 2048 / 1536 MiB，JIT 区 384 MiB。
+
+## 6. 故障排查表
+
+| 报错 / 现象 | 原因 | 处理 |
+|---|---|---|
+| `don't have permission to view it` | 文件选择器安全作用域被提前释放（旧版 bug，本版已修） | 确认装的是最新 IPA；重装后重新选 ISO |
+| 「ISO 内没扫到任何 WIM/ESD 镜像（MSWIM 头）」 | 非标准 ISO：第三方重打包、改了容器、镜像被打散，或纯数据光盘 | 换官方标准 ISO；或走路线 A 导入已置备镜像 |
+| 「最大镜像只有 N MiB，不像 install.wim」 | 分类失败：光盘上 WIM 布局异常 / 有多份小镜像 | 记下候选清单发回排查；换源镜像 |
+| 「boot.wim 候选大小异常」 | 次大镜像不是 WinPE（可能是恢复镜像 / 工具镜像） | 换标准 ISO |
+| 「拆分 install 镜像失败」 | 源镜像是 ESD 固态压缩（LZMS），wimlib 无法拆分；或镜像损坏 | 换标准 `install.wim` 的 ISO；电脑端置备后走路线 A |
+| 「找不到 BOOTAA64.EFI」 | 引导文件路径与三条候选都不符；错误信息会附 ISO 内条目清单 | 把条目清单发回补路径；确认是 ARM64 UEFI 镜像（不是 x64） |
+| 「磁盘空间不足」 | 剩余空间 < 12 GiB 介质 + 余量 | 清理机器目录 / 其他 App 缓存后重试 |
+| 分卷为空 / 拆分不完整 | 拆分中途失败，半成品已自动回滚 | 检查 ISO 完整性后重试；仍失败走路线 A |
+| 卡在 Waiting for debugger | JIT 工具未 attach / 配对失效 | 打开 JIT 工具重新 attach；确认开发者模式已开 |
+| WinPE 起来后没自动分区 | 应答文件未被读取 / 镜像索引不符 | 确认介质根目录有 `Autounattend.xml`；多镜像时 INDEX=1 是否对应正确版本 |
+| 装完重启又回到 WinPE | 引导顺序仍指向 disk1，主盘引导未写好 | 关机后手动切回主盘启动；必要时重跑一次 WinPE |
+
+## 7. 目录与产物对照（`Machines/Win11/`）
+
+```
+Machines/Win11/
+├── code.fd              # 只读固件（路线 A 导入；路线 B 不生成）
+├── vars.fd              # NVRAM（模板或导入）
+├── windows11.hvsparse  # 已置备系统盘（路线 A）
+├── installer.img        # 安装介质（路线 B，12 GiB）
+├── boot.wim             # WinPE 镜像（临时，已打进介质）
+├── install.swm          # install 分卷 1（临时，已打进介质）
+├── install2.swm         # install 分卷 2（按需）
+└── Autounattend.xml     # 无人值守应答（已打进介质）
+```
+
+> 临时件（`boot.wim`、`install*.swm`、`install.wim`）在流水线成功后会被清理；失败时会回滚半成品，重试前无需手动删。
