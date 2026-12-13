@@ -37,6 +37,14 @@ HvFbDisplay *hv_fb_display_create(HvMachine *m, HvFwCfg *fw_cfg);
 /* Thread-safe snapshot of current scanout pointer and dimensions; returns 0 if active, -1 if not yet set. */
 int hv_fb_display_get_frame(HvFbDisplay *fb, const uint8_t **pixels, uint32_t *w, uint32_t *h, uint32_t *stride);
 
+/* Bind a host-owned linear buffer (virtio-gpu 2D scanout) as the active
+   framebuffer. The buffer stays owned by the caller; the display only reads it. */
+void hv_fb_display_bind_host(HvFbDisplay *fb, const uint8_t *host, uint32_t w, uint32_t h,
+                             uint32_t stride, uint32_t fourcc);
+
+/* Snapshot the current geometry; defaults to 1280x720 before any scanout exists. */
+void hv_fb_display_geometry(HvFbDisplay *fb, uint32_t *w, uint32_t *h);
+
 /*
  * Scan the current framebuffer under `mu` and fill `rects[0..max)` with dirty
  * rectangles. Returns the rectangle count, or -1 when the display is inactive.

@@ -19,6 +19,7 @@
 #include "pl031.h"
 #include "pl061.h"
 #include "hda.h"
+#include "virtio_gpu.h"
 #include "virtio_net.h"
 #include "virtio_snd.h"
 #include "xhci.h"
@@ -72,6 +73,7 @@ typedef struct HvWinVirt {
     HvPl061 *gpio;
     HvFwCfg *fw_cfg;
     HvFbDisplay *fb;
+    HvVirtioGpu *gpu;
     HvPcie *pcie;
     HvVirtioNet *net;
     HvNvme *nvme0;

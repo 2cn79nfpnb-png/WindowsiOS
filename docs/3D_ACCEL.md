@@ -13,7 +13,7 @@
 | C. D3D 硬件加速 | Windows 里任务管理器能看到 GPU、游戏能跑 | WDDM KMD + D3D UMD（需要签名） | GPU 分区 / dxgkrnl 级半虚拟化 |
 | D. 视频硬解 | 1080p/4K 播放不吃 CPU | virtio-video 或 VA-API 驱动（**只有 Linux 有**） | VideoToolbox |
 
-本项目现在的状态是：A 只有 ramfb（UEFI 直接写帧缓冲，模式固定、无脏区协议），B/C/D 全都没有。
+本项目现在的状态是：**A 类已落地 virtio-gpu 2D P1 设备**（`devices/virtio_gpu.c`，PCI `1af4:1050`，control + cursor 两队列），ramfb 保留为 UEFI GOP 与无驱动兜底；B（virgl/venus GL/Vulkan）、C（D3D 硬件加速）、D（视频硬解）全都没有。
 
 ## 1. 结论矩阵
 
@@ -46,25 +46,28 @@ Windows 的图形栈只认一种东西：**WDDM 适配器**。要让它出现，
 
 先把设备写出来，任何 3D 都挂在它上面。这也是 UTM/QEMU 的结构，可以直接照规范实现（virtio 1.2 第 5 章）。
 
-### 3.1 设备层（`devices/virtio_gpu.c`，新增）
+### 3.1 设备层（`devices/virtio_gpu.c`，已落地 P1）
 
-- PCI：`1af4:1050`（modern virtio-gpu），两个 virtqueue：control queue（index 0）+ cursor queue（index 1）。
-- feature bits：`VIRTIO_GPU_F_VIRGL(0)`、`F_EDID(3)`、`F_RESOURCE_UUID(4)`、`F_RESOURCE_BLOB(5)`、`F_CONTEXT_INIT(6)`。
-- 命令集（先 2D，后 3D）：
+- PCI：`1af4:1050`（modern virtio-gpu，device type 16），两个 virtqueue：control queue（index 0）+ cursor queue（index 1）。
+- feature bits：仅 `VIRTIO_F_VERSION_1`；**未提供** VIRGL / EDID / RESOURCE_UUID / RESOURCE_BLOB / CONTEXT_INIT。
+- 命令集实现状态：
 
-| 命令 | 用途 | 阶段 |
+| 命令 | 用途 | 状态 |
 |---|---|---|
-| `GET_DISPLAY_INFO` | 返回 scanout 尺寸 | P1 |
-| `RESOURCE_CREATE_2D` / `RESOURCE_UNREF` | 分配宿主纹理 | P1 |
-| `RESOURCE_ATTACH_BACKING` / `DETACH` | 客户机页表 pin 进资源 | P1 |
-| `SET_SCANOUT` | 绑定 scanout → 资源 | P1 |
-| `TRANSFER_TO_HOST_2D` / `FROM_HOST_2D` | 脏区上传/回读 | P1 |
-| `RESOURCE_FLUSH` | 通知宿主呈现 | P1 |
-| `CTX_CREATE` / `CTX_DESTROY` | virgl 上下文 | P2 |
-| `RESOURCE_CREATE_3D` | 3D 资源（纹理/RT） | P2 |
-| `SUBMIT_3D` | virgl 命令流 | P2 |
-| `TRANSFER_TO_HOST_3D` | 3D 资源回读 | P2 |
-| `RESOURCE_MAP_BLOB` / `UNMAP_BLOB` | host-visible 大资源（省一次拷贝） | P3 |
+| `GET_DISPLAY_INFO` | 返回 scanout 尺寸（默认 1280×720，跟随 fb 几何） | ✅ P1 |
+| `RESOURCE_CREATE_2D` / `RESOURCE_UNREF` | 分配宿主线性缓冲（w×h×4，stride=w×4） | ✅ P1 |
+| `RESOURCE_ATTACH_BACKING` / `DETACH` | 客户机 SG 列表 pin 进资源（最多 32 段） | ✅ P1 |
+| `SET_SCANOUT` | 绑定 scanout → 资源，切换 fb 宿主缓冲 | ✅ P1 |
+| `TRANSFER_TO_HOST_2D` | 脏区按行从 backing SG 拷入宿主缓冲 | ✅ P1 |
+| `RESOURCE_FLUSH` | 标记呈现（presenter 轮询帧缓冲，无需额外动作） | ✅ P1 |
+| `UPDATE_CURSOR` / `MOVE_CURSOR` | 光标队列，回 NODATA（无硬件叠加层） | ✅ 占位 |
+| `CTX_CREATE` / `CTX_DESTROY` | virgl 上下文 | ❌ 返回 `ERR_UNSPEC` |
+| `RESOURCE_CREATE_3D` | 3D 资源（纹理/RT） | ❌ 返回 `ERR_UNSPEC` |
+| `SUBMIT_3D` | virgl 命令流 | ❌ 返回 `ERR_UNSPEC` |
+| `TRANSFER_TO_HOST_3D` | 3D 资源回读 | ❌ 返回 `ERR_UNSPEC` |
+| `RESOURCE_MAP_BLOB` / `UNMAP_BLOB` | host-visible 大资源（零拷贝） | ❌ 未做 |
+
+宿主侧 2D 资源即线性缓冲，脏区扫描直接复用 `fb_tiles` 瓦片哈希；`SET_SCANOUT` 之后 Metal presenter 读的是 GPU 资源缓冲，不再走 ramfb 客户机内存。
 
 ### 3.2 宿主渲染层
 

@@ -203,6 +203,7 @@ int hv_winvirt_create(HvWinVirt *b, HvMachine *m, HvCpu *cpu, int ncpus, uint64_
     hv_pcie_set_its(b->pcie, b->its, WINVIRT_GIC_TRANSLATER);
 
     static const uint8_t default_mac[6] = {0x02, 0x57, 0x49, 0x4e, 0x00, 0x01};
+    b->gpu = hv_virtio_gpu_create(m, b->pcie, b->fb);
     b->net = hv_virtio_net_create(m, b->pcie, mac ? mac : default_mac);
     if (disk0) b->nvme0 = hv_nvme_create(m, b->pcie, disk0, "WIN11IOS01");
     b->usb = hv_xhci_create(m, b->pcie);

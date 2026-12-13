@@ -147,8 +147,35 @@ int hv_fb_display_dirty(HvFbDisplay *fb, HvFbRect *rects, int max, int *full) {
     return n;
 }
 
-void hv_fb_display_get_tile_stats(HvFbDisplay *fb, HvFbTileStats *out) {
-    if (!out) return;
+void hv_fb_display_bind_host(HvFbDisplay *fb, const uint8_t *host, uint32_t w, uint32_t h,
+                             uint32_t stride, uint32_t fourcc) {
+    if (!fb || !host || !w || !h || stride < w * 4) return;
+    pthread_mutex_lock(&fb->mu);
+    fb->fb_pa = 0;
+    fb->fb_host = host;
+    fb->width = w;
+    fb->height = h;
+    fb->stride = stride;
+    fb->fourcc = fourcc;
+    fb->active = 1;
+    tiles_reconfigure(fb);
+    pthread_mutex_unlock(&fb->mu);
+}
+
+void hv_fb_display_geometry(HvFbDisplay *fb, uint32_t *w, uint32_t *h) {
+    if (!fb) { *w = 1280; *h = 720; return; }
+    pthread_mutex_lock(&fb->mu);
+    if (fb->active && fb->width && fb->height) {
+        *w = fb->width;
+        *h = fb->height;
+    } else {
+        *w = 1280;
+        *h = 720;
+    }
+    pthread_mutex_unlock(&fb->mu);
+}
+
+void hv_fb_display_get_tile_stats(HvFbDisplay *fb, HvFbTileStats *out) {    if (!out) return;
     memset(out, 0, sizeof *out);
     if (!fb) return;
     pthread_mutex_lock(&fb->mu);
