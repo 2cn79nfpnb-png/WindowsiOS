@@ -208,6 +208,10 @@ struct DeviceSetupView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
+                if a == .disk && setup.artifacts[.disk] == nil && setup.hasInstallerMedia {
+                    Text("安装介质已就绪：首启 WinPE 会自动生成系统盘")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 Button("导入文件") { importing = a }
                 Button("从链接") { linkTarget = a; linkText = ""; showLinkPrompt = true }
                 if setup.artifacts[a] != nil {

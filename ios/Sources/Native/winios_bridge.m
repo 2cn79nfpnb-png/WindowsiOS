@@ -288,6 +288,14 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     return attrs && [attrs fileSize] >= (64ull << 20);
 }
 
+- (NSString *)installerImagePath {
+    NSString *dir = [self machineDirectory];
+    NSString *p = [dir stringByAppendingPathComponent:@"installer.img"];
+    return [[NSFileManager defaultManager] fileExistsAtPath:p] ? p : nil;
+}
+
+- (BOOL)hasInstallerMedia { return [self installerImagePath] != nil; }
+
 - (BOOL)needsSparseUnpack {
     NSString *dir = [self machineDirectory];
     NSString *sparse = [dir stringByAppendingPathComponent:@"windows11.hvsparse"];
@@ -299,7 +307,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"code.fd"]]) return NO;
     if (![fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"vars.fd"]]) return NO;
-    return [self hasRawDiskImageAt:dir] || [self needsSparseUnpack];
+    // 已置备系统盘，或安装介质（WinPE 首次启动自建 disk0）都算就绪
+    return [self hasRawDiskImageAt:dir] || [self needsSparseUnpack] || [self hasInstallerMedia];
 }
 
 - (void)updateUnpackProgress:(double)frac {
@@ -341,13 +350,27 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
     NSString *dir = [self machineDirectory];
     if ([self needsSparseUnpack]) {
+        NSString *src = [dir stringByAppendingPathComponent:@"windows11.hvsparse"];
+        NSDictionary *sparseAttrs = [[NSFileManager defaultManager] attributesOfItemAtPath:src error:nil];
+        uint64_t sparseSize = sparseAttrs ? [sparseAttrs fileSize] : 0;
+        NSDictionary *vol = [[NSFileManager defaultManager] attributesOfFileSystemForPath:dir error:nil];
+        uint64_t freeBytes = vol ? [vol[NSFileSystemFreeSize] unsignedLongLongValue] : 0;
+        // 解包后是 raw 镜像，体积可能比稀疏包更大；预留 1 GiB 余量
+        if (freeBytes < sparseSize + (1ull << 30)) {
+            _vmStatus = [NSString stringWithFormat:@"Not enough space to unpack: need ~%.1f GB, free %.1f GB",
+                         (double)(sparseSize + (1ull << 30)) / (1024.0 * 1024.0 * 1024.0),
+                         (double)freeBytes / (1024.0 * 1024.0 * 1024.0)];
+            dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
+            [self notifyChanged];
+            return;
+        }
+
         _unpacking = YES;
         _unpackProgress = 0.0;
         _vmStatus = @"Unpacking Windows 11 NVMe image (0%)...";
         dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
         [self notifyChanged];
 
-        NSString *src = [dir stringByAppendingPathComponent:@"windows11.hvsparse"];
         NSString *dst = [dir stringByAppendingPathComponent:@"windows11.img"];
         NSString *tmpDst = [dir stringByAppendingPathComponent:@"windows11.img.unpacking"];
 
@@ -419,6 +442,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSString *codePath = [dir stringByAppendingPathComponent:@"code.fd"];
     NSString *varsPath = [dir stringByAppendingPathComponent:@"vars.fd"];
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
+    NSString *installerPath = [dir stringByAppendingPathComponent:@"installer.img"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL haveDisk0 = [fm fileExistsAtPath:diskPath];
+    BOOL haveInstaller = [fm fileExistsAtPath:installerPath];
 
     _configuredRamMB = ramMB;
     /* 小内存直板机（<=3GB 客户机）留给翻译缓存的余量太薄，4 个 vCPU 反而更容易被 jetsam 收掉 */
@@ -428,8 +455,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     HvWinVmConfig cfg = {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
-        .disk0 = diskPath.fileSystemRepresentation,
-        .disk1 = NULL,
+        .disk0 = haveDisk0 ? diskPath.fileSystemRepresentation : NULL,
+        .disk1 = haveInstaller ? installerPath.fileSystemRepresentation : NULL,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -463,7 +490,11 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _lastMachTicks = mach_absolute_time();
     _lastWfiTicks = 0;
     _lastWfiIdlePct = 0.0;
-    _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    if (!haveDisk0 && haveInstaller) {
+        _vmStatus = [NSString stringWithFormat:@"Booting WinPE installer media (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    } else {
+        _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    }
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
 
     hv_winvm_start(1, vm_exit_trampoline);

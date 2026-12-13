@@ -37,7 +37,7 @@
 |---|---|---|---|
 | `code.fd` | 64 MB | EDK2 ArmVirtQemu AARCH64 只读固件 | 1–128 MiB，FD 头（`00 04`）或 PE（MZ）头 |
 | `vars.fd` | 64 MB | UEFI NVRAM 变量区 | ≥1 MiB；没有现成文件时 App 可一键生成全零模板 |
-| `windows11.hvsparse` | ~10 GB | 已置备的 Windows 11 ARM64 系统盘（HVSPARSE 稀疏包） | >1 GB，magic `HVSPARSE` |
+| `windows11.hvsparse` | ~10 GB | 已置备的 Windows 11 ARM64 系统盘（HVSPARSE 稀疏包；也接受解包后的 `windows11.img` raw 镜像） | >1 GB，magic `HVSPARSE` |
 
 导入方式三选一：
 
@@ -78,12 +78,12 @@
    | `Autounattend.xml` | 无人值守应答：EFI 300MB + MSR 16MB + 其余 NTFS，装到磁盘 0，`INDEX=1` |
    | `vars.fd` | NVRAM（模板或你导入的） |
 
-4. 启动模拟器，UEFI 从安装介质引导进 WinPE；应答文件自动完成分区、落地镜像、写引导。跑完 `wpeutil shutdown` 后关机。
+4. 启动模拟器：桥接层检测到 `installer.img` 后自动把它挂为 disk1（安装介质），disk0 暂缺，UEFI 直接引导 WinPE；状态栏显示 `Booting WinPE installer media`。应答文件自动完成分区、落地镜像、写引导。跑完 `wpeutil shutdown` 后关机。
 
 ## 3. 装机后的首启与切盘
 
-- 安装介质是 `disk1`，目标系统盘是 `disk0`。首启需 UEFI 引导到 NVMe#1；WinPE 跑完 `bcdboot` 会把引导写回 `disk0`。
-- 装完关机后，在 App 里切回主盘启动，正常进 Windows OOBE。
+- 安装介质是 `disk1`，目标系统盘是 `disk0`。首启只有安装介质时 UEFI 引导它；WinPE 跑完 `bcdboot` 把引导写回 `disk0` 后，下次启动桥接层检测到 `windows11.img` 即优先挂 disk0。
+- 装完关机后，在 App 里点启动即可进 Windows OOBE；若又回到 WinPE，说明主盘引导未写好，重跑一次安装介质引导。
 - 应答文件已做：隐藏 EULA、免联网账户、`ProtectYourPC=3`；OOBE 阶段仍需按界面提示建本地账户。
 - 多镜像版本的 ISO：固定装 `INDEX=1`，界面会用橙色提示镜像数量；想装别的版本需换源镜像。
 

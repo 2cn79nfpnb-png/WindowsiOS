@@ -191,6 +191,7 @@ final class OnDeviceProvisioner: ObservableObject {
                             progress: { self.overallProgress = 0.55 + $0 * 0.40 })
         mark(3, .done)
         mark(4, .done)
+        DeviceSetup.shared.refresh()
 
         // 8) NVRAM：只有随包带了模板才写，否则保留用户已导入的 vars.fd
         mark(5, .running)

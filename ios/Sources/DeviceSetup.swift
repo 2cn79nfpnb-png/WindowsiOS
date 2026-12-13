@@ -49,6 +49,8 @@ final class DeviceSetup: ObservableObject {
     static let shared = DeviceSetup()
 
     @Published var artifacts: [SetupArtifact: Int64] = [:]
+    /// 机内自建生成的安装介质 installer.img（路线 B）；有它即允许引导 WinPE 自建 disk0。
+    @Published var installerBytes: Int64? = nil
     @Published var busy: String? = nil
     @Published var progress: Double = 0
     @Published var message: String = ""
@@ -73,13 +75,22 @@ final class DeviceSetup: ObservableObject {
             }
         }
         artifacts = found
+        let installer = machineDir.appendingPathComponent("installer.img").path
+        installerBytes = (try? FileManager.default.attributesOfItem(atPath: installer))
+            .flatMap { $0[.size] as? NSNumber }?.int64Value
     }
 
     var missing: [SetupArtifact] {
         SetupArtifact.allCases.filter { artifacts[$0] == nil }
     }
 
-    var isReady: Bool { missing.isEmpty }
+    var hasInstallerMedia: Bool { installerBytes != nil }
+
+    var isReady: Bool {
+        guard artifacts[.codeFD] != nil, artifacts[.varsFD] != nil else { return false }
+        // 已置备系统盘，或机内生成的安装介质，二者居其一即可启动
+        return artifacts[.disk] != nil || hasInstallerMedia
+    }
 
     func sizeText(for a: SetupArtifact) -> String {
         guard let b = artifacts[a] else { return "未导入" }
