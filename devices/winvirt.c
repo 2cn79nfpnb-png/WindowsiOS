@@ -186,7 +186,12 @@ int hv_winvirt_create(HvWinVirt *b, HvMachine *m, HvCpu *cpu, int ncpus, uint64_
 
     b->fw_cfg = hv_fw_cfg_create(m, WINVIRT_FW_CFG_PA, (uint16_t)ncpus);
     b->fb = hv_fb_display_create(m, b->fw_cfg);
-    hv_acpi_build_and_register(b->fw_cfg, b->ncpus, ram_size, 0, 0);
+
+    /* Experimental TPM2 CRB stub: opt-in via HV_TPM=1 (off by default). Not a real TPM. */
+    const char *tpm_env = getenv("HV_TPM");
+    int tpm_on = tpm_env && *tpm_env && strcmp(tpm_env, "0") != 0 && strcmp(tpm_env, "off") != 0;
+    if (tpm_on) b->tpm = hv_tpm_crb_create(m, WINVIRT_TPM_PA);
+    hv_acpi_build_and_register(b->fw_cfg, b->ncpus, ram_size, 0, 0, tpm_on, WINVIRT_TPM_PA);
 
     /* 7. PCIe Root Complex (GPEX):
      *    Slot 0: Host Bridge (1b36:0008)

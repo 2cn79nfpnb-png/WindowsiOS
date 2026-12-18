@@ -19,6 +19,7 @@
 #include "pl031.h"
 #include "pl061.h"
 #include "hda.h"
+#include "tpm_crb.h"
 #include "virtio_gpu.h"
 #include "virtio_net.h"
 #include "virtio_snd.h"
@@ -36,6 +37,7 @@
 #define WINVIRT_FW_CFG_PA     0x09020000ULL
 #define WINVIRT_GPIO_PA       0x09030000ULL
 #define WINVIRT_GED_PA        0x09080000ULL
+#define WINVIRT_TPM_PA        0x09090000ULL
 #define WINVIRT_PCIE_MMIO_PA  0x10000000ULL
 #define WINVIRT_PCIE_MMIO_SZ  0x2eff0000ULL
 #define WINVIRT_PCIE_PIO_PA   0x3eff0000ULL
@@ -73,6 +75,7 @@ typedef struct HvWinVirt {
     HvPl061 *gpio;
     HvFwCfg *fw_cfg;
     HvFbDisplay *fb;
+    HvTpmCrb *tpm;
     HvVirtioGpu *gpu;
     HvPcie *pcie;
     HvVirtioNet *net;

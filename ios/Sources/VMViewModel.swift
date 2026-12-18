@@ -88,6 +88,7 @@ final class VMViewModel: ObservableObject {
     @Published var systemKeyboardVisible: Bool = false
     @Published var activeSafariURL: IdentifiableURL? = nil
     @Published var useSafariForOAuth: Bool = WinIOSBridge.shared.useSafariForGuestLinks
+    @Published var experimentalTpm: Bool = WinIOSBridge.shared.experimentalTpm
 
     // 手机独立模式：装机向导、JIT 自轮询
     @Published var showSetup: Bool = false
@@ -163,6 +164,12 @@ final class VMViewModel: ObservableObject {
     func toggleOAuthBrowserMode() {
         useSafariForOAuth.toggle()
         WinIOSBridge.shared.useSafariForGuestLinks = useSafariForOAuth
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    func toggleExperimentalTpm() {
+        experimentalTpm.toggle()
+        WinIOSBridge.shared.experimentalTpm = experimentalTpm
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -271,6 +278,7 @@ final class VMViewModel: ObservableObject {
         usbKeyboardReady = b.usbKeyboardReady
         usbTabletReady = b.usbTabletReady
         usbEventsDelivered = b.usbEventsDelivered
+        experimentalTpm = b.experimentalTpm
     }
 
     func onAppBecameActive() {

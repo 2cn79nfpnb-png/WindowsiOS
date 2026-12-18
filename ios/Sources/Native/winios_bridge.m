@@ -26,6 +26,7 @@ static WinIOSBridge *s_shared_bridge = nil;
     CFAbsoluteTime _bootStartTime;
     uint64_t _configuredRamMB;
     int _configuredCPUs;
+    BOOL _experimentalTpm;
     CAMetalLayer *__weak _pendingLayer;
     uint64_t _diagTickCount;
     uint64_t _lastMachTicks;
@@ -89,6 +90,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         BOOL safariDefault = ([ud objectForKey:@"winios.safariOAuthV2"] == nil) ? YES : [ud boolForKey:@"winios.safariOAuthV2"];
         hv_share_set_url_handler_enabled(safariDefault ? 1 : 0);
+        _experimentalTpm = [ud boolForKey:@"winios.experimentalTpm"];
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
         _diagQueue = dispatch_queue_create("me.ammaar.windowsios.diag", attr);
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -414,6 +416,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
     NSString *ramBacking = [NSTemporaryDirectory() stringByAppendingPathComponent:@"win11_guest_ram.bin"];
     setenv("HV_RAM_FILE", ramBacking.fileSystemRepresentation, 1);
+    setenv("HV_TPM", _experimentalTpm ? "1" : "0", 1);
 
     uint64_t preallocBytes = 0;
     void *preallocRam = winios_jit_guest_ram(&preallocBytes);
@@ -749,6 +752,15 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 - (void)setUseSafariForGuestLinks:(BOOL)useSafariForGuestLinks {
     hv_share_set_url_handler_enabled(useSafariForGuestLinks ? 1 : 0);
     [[NSUserDefaults standardUserDefaults] setBool:useSafariForGuestLinks forKey:@"winios.safariOAuthV2"];
+}
+
+- (BOOL)experimentalTpm {
+    return _experimentalTpm;
+}
+
+- (void)setExperimentalTpm:(BOOL)experimentalTpm {
+    _experimentalTpm = experimentalTpm;
+    [[NSUserDefaults standardUserDefaults] setBool:experimentalTpm forKey:@"winios.experimentalTpm"];
 }
 
 - (nullable NSString *)takeGuestOpenURL {

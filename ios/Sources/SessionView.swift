@@ -498,6 +498,14 @@ struct SessionView: View {
                     vm.toggleOAuthBrowserMode()
                 }
 
+                studioPillItem(
+                    icon: "lock.shield",
+                    label: vm.experimentalTpm ? "TPM: On" : "TPM: Off",
+                    active: vm.experimentalTpm
+                ) {
+                    vm.toggleExperimentalTpm()
+                }
+
                 studioPillItem(icon: "keyboard", label: "Keys", active: vm.systemKeyboardVisible) {
                     vm.systemKeyboardVisible.toggle()
                 }
