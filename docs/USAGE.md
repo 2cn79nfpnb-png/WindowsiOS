@@ -64,7 +64,7 @@
    | 读取 ISO（空间预飞 + 扫描镜像） | 校验 ISO 大小、检查剩余空间、扫描 `MSWIM` 头 | 「磁盘空间不足」「没扫到任何 WIM/ESD 镜像」 |
    | 识别 boot.wim / install.wim | 按大小 + 分卷号分类；支持 ISO 内已分卷 SWM | 「没识别到 boot.wim」「镜像大小异常」 |
    | 拆 install 镜像为 <4 GiB swm | wimlib 拆成 `install.swm` / `install2.swm`…；失败回滚半成品 | 「拆分 install 镜像失败」「分卷为空」 |
-   | 建 disk1：GPT + FAT32 | 纯 C 写分区表与 FAT32（`installer.img`，12 GiB） | 镜像空间不足 |
+   | 建安装介质 disk1 + 空白系统盘 disk0 | 纯 C 写 GPT + FAT32（`installer.img` 12 GiB）；另建 64 GiB 稀疏空白 `windows11.img` 留给 Setup 分区 | 镜像空间不足 |
    | 写入引导文件、boot.wim、install*.swm、应答文件 | 落 `BOOTAA64.EFI`、`sources/boot.wim`、`sources/install*.swm`、根目录 `Autounattend.xml` | 「找不到 BOOTAA64.EFI」 |
    | 生成首启 vars.fd | 有内置模板才写；否则保留你已导入的 `vars.fd` | 「未内置 vars-template.fd」 |
 
@@ -73,19 +73,20 @@
    | 文件 | 说明 |
    |---|---|
    | `installer.img` | 12 GiB 安装介质（disk1，WinPE 引导盘） |
+   | `windows11.img` | 64 GiB 空白稀疏系统盘（disk0，Setup 自己分区落地） |
    | `boot.wim` | WinPE 引导镜像，已打进介质 |
    | `install.swm` / `install2.swm`… | 拆分后的 install 分卷，已打进介质 |
-   | `Autounattend.xml` | 无人值守应答：EFI 300MB + MSR 16MB + 其余 NTFS，装到磁盘 0，`INDEX=1` |
+   | `Autounattend.xml` | 无人值守应答：EFI 300MB + MSR 16MB + 其余 NTFS，装到磁盘 0，`INDEX=1`；预建本地管理员 `User`（空密码）+ 自动登录，隐藏全部 OOBE 页面 |
    | `vars.fd` | NVRAM（模板或你导入的） |
 
-4. 启动模拟器：桥接层检测到 `installer.img` 后自动把它挂为 disk1（安装介质），disk0 暂缺，UEFI 直接引导 WinPE；状态栏显示 `Booting WinPE installer media`。应答文件自动完成分区、落地镜像、写引导。跑完 `wpeutil shutdown` 后关机。
+4. 启动模拟器：桥接层同时挂 disk0（空白系统盘）与 disk1（安装介质），UEFI 引导 WinPE；状态栏显示 `Unattended install: WinPE setting up Windows on system disk`。应答文件自动完成分区、落地镜像、写引导、建账户，中途无需点选。
 
 ## 3. 装机后的首启与切盘
 
-- 安装介质是 `disk1`，目标系统盘是 `disk0`。首启只有安装介质时 UEFI 引导它；WinPE 跑完 `bcdboot` 把引导写回 `disk0` 后，下次启动桥接层检测到 `windows11.img` 即优先挂 disk0。
-- 装完关机后，在 App 里点启动即可进 Windows OOBE；若又回到 WinPE，说明主盘引导未写好，重跑一次安装介质引导。
-- 应答文件已做：隐藏 EULA、免联网账户、`ProtectYourPC=3`；OOBE 阶段仍需按界面提示建本地账户。
+- 安装介质是 `disk1`，目标系统盘是 `disk0`。WinPE 跑完 `bcdboot` 把引导写回 `disk0` 后，重启应进 Windows 首次准备；若又回到 WinPE，说明主盘引导项没写好，关机后重跑一次安装介质引导。
+- 应答文件已做：跳过密钥页、隐藏 EULA / 联网账户 / 本地账户创建 / OEM 注册 / 无线页面，`ProtectYourPC=3`，时区 `China Standard Time`，预建管理员 `User` 并自动登录一次；正常情况下 OOBE 全程不弹窗。
 - 多镜像版本的 ISO：固定装 `INDEX=1`，界面会用橙色提示镜像数量；想装别的版本需换源镜像。
+- 已知残留风险：① Win11 安装器可能校验 TPM2.0 / SecureBoot / 内存（≥4GB），本模拟器固件未模拟 TPM，被校验卡住时只能换精简版镜像或电脑端置备；② 装完重启的引导顺序仍由 `vars.fd` NVRAM 决定，仓库未内置 `vars-template.fd`，若重启回介质盘需手动移除 `installer.img` 后再启动。
 
 ## 4. 直板机按键 / 入口速查
 
@@ -117,7 +118,8 @@
 | 分卷为空 / 拆分不完整 | 拆分中途失败，半成品已自动回滚 | 检查 ISO 完整性后重试；仍失败走路线 A |
 | 卡在 Waiting for debugger | JIT 工具未 attach / 配对失效 | 打开 JIT 工具重新 attach；确认开发者模式已开 |
 | WinPE 起来后没自动分区 | 应答文件未被读取 / 镜像索引不符 | 确认介质根目录有 `Autounattend.xml`；多镜像时 INDEX=1 是否对应正确版本 |
-| 装完重启又回到 WinPE | 引导顺序仍指向 disk1，主盘引导未写好 | 关机后手动切回主盘启动；必要时重跑一次 WinPE |
+| 安装器报 TPM2.0 / SecureBoot / 内存不符合要求 | 固件未模拟 TPM，Win11 安装器硬性校验 | 换已绕过校验的精简版镜像；或电脑端置备后走路线 A |
+| 装完重启又回到 WinPE | 引导顺序仍指向 disk1，主盘引导未写好 | 关机后移除 `installer.img` 再启动；必要时重跑一次 WinPE |
 
 ## 7. 目录与产物对照（`Machines/Win11/`）
 
@@ -126,6 +128,7 @@ Machines/Win11/
 ├── code.fd              # 只读固件（路线 A 导入；路线 B 不生成）
 ├── vars.fd              # NVRAM（模板或导入）
 ├── windows11.hvsparse  # 已置备系统盘（路线 A）
+├── windows11.img       # 空白稀疏系统盘（路线 B，64 GiB 逻辑容量）
 ├── installer.img        # 安装介质（路线 B，12 GiB）
 ├── boot.wim             # WinPE 镜像（临时，已打进介质）
 ├── install.swm          # install 分卷 1（临时，已打进介质）

@@ -49,7 +49,7 @@ final class DeviceSetup: ObservableObject {
     static let shared = DeviceSetup()
 
     @Published var artifacts: [SetupArtifact: Int64] = [:]
-    /// 机内自建生成的安装介质 installer.img（路线 B）；有它即允许引导 WinPE 自建 disk0。
+    /// 机内自建生成的安装介质 installer.img（路线 B）；与系统盘二者居其一即可引导。
     @Published var installerBytes: Int64? = nil
     @Published var busy: String? = nil
     @Published var progress: Double = 0
@@ -78,6 +78,13 @@ final class DeviceSetup: ObservableObject {
         let installer = machineDir.appendingPathComponent("installer.img").path
         installerBytes = (try? FileManager.default.attributesOfItem(atPath: installer))
             .flatMap { $0[.size] as? NSNumber }?.int64Value
+        // 路线 B 自建的空白系统盘 windows11.img 也算系统盘就位
+        let rawImg = machineDir.appendingPathComponent("windows11.img").path
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: rawImg),
+           let size = attrs[.size] as? NSNumber, size.int64Value >= 64 << 20 {
+            found[.disk] = size.int64Value
+            artifacts = found
+        }
     }
 
     var missing: [SetupArtifact] {

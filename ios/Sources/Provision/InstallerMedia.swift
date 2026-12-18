@@ -45,6 +45,15 @@ enum InstallerMedia {
         try check(Int32(rc), &err)
     }
 
+    /* 空白稀疏目标盘：不写分区表，留给 WinPE 里的 Setup 自己分。 */
+    static func createBlank(at url: URL, totalBytes: UInt64) throws {
+        var err = [CChar](repeating: 0, count: 256)
+        let rc = url.path.withCString { p in
+            winimg_create_blank(p, totalBytes, &err, err.count)
+        }
+        try check(Int32(rc), &err)
+    }
+
     static func mkdir(_ path: String) throws {
         var err = [CChar](repeating: 0, count: 256)
         let rc = path.withCString { winimg_mkdir($0) }

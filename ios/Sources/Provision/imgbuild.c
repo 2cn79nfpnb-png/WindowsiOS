@@ -602,3 +602,25 @@ uint64_t winimg_free_bytes(void) {
 uint64_t winimg_partition_offset(void) {
     return g.part_lba * SEC;
 }
+
+int winimg_create_blank(const char *path, uint64_t total_bytes, char *err, size_t errlen) {
+    if (!path || total_bytes < (1ull << 30)) {
+        if (err) snprintf(err, errlen, "目标盘至少 1GiB");
+        return -EINVAL;
+    }
+    FILE *f = fopen(path, "wb+");
+    if (!f) {
+        if (err) snprintf(err, errlen, "无法创建 %s: %s", path, strerror(errno));
+        return -errno;
+    }
+    if (ftruncate(fileno(f), (off_t)total_bytes) != 0) {
+        if (err) snprintf(err, errlen, "ftruncate 失败: %s", strerror(errno));
+        fclose(f);
+        unlink(path);
+        return -errno;
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    return 0;
+}

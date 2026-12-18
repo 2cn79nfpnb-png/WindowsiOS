@@ -182,7 +182,7 @@ struct DeviceSetupView: View {
         } header: {
             Text("或 · 在机内从 ISO 装机")
         } footer: {
-            Text("选中官方 Win11 ARM64 ISO 后，本机会自己雕刻 install.wim、拆成 swm、建 12GB 安装介质 installer.img。需要约 20GB 空闲空间，耗时 20–40 分钟。")
+            Text("选中官方 Win11 ARM64 ISO 后，本机会雕刻 install.wim、拆成 swm、建 12GB 安装介质和 64GB 空白系统盘；首启 WinPE 按 Autounattend 全自动分区、落地、建管理员账户，中途无需点选。需要约 20GB 空闲，耗时 20–40 分钟。")
         }
     }
 
@@ -209,7 +209,7 @@ struct DeviceSetupView: View {
             }
             HStack(spacing: 8) {
                 if a == .disk && setup.artifacts[.disk] == nil && setup.hasInstallerMedia {
-                    Text("安装介质已就绪：首启 WinPE 会自动生成系统盘")
+                    Text("安装介质与空白系统盘已就绪，首启 WinPE 自动无人值守安装")
                         .font(.caption).foregroundStyle(.orange)
                 }
                 Button("导入文件") { importing = a }

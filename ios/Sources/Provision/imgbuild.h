@@ -27,6 +27,10 @@ typedef void (*winimg_progress_cb)(uint64_t done, uint64_t total, void *opaque);
  * 成功返回 0；失败返回负的 errno，err 里是可读原因。 */
 int winimg_create(const char *path, uint64_t total_bytes, char *err, size_t errlen);
 
+/* 建一块空白稀疏目标盘（不写任何分区表，留给 Setup/DISM 分区）。
+ * ftruncate 打洞，未写的块在 APFS 上保持空洞。成功 0，失败负 errno。 */
+int winimg_create_blank(const char *path, uint64_t total_bytes, char *err, size_t errlen);
+
 /* 建目录，vpath 形如 "/sources" 或 "/EFI/BOOT"。重复建不报错。 */
 int winimg_mkdir(const char *vpath);
 

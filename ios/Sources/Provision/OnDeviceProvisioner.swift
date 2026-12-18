@@ -52,10 +52,13 @@ final class OnDeviceProvisioner: ObservableObject {
         .init(title: "读取 ISO（空间预飞 + 扫描镜像）"),
         .init(title: "识别 boot.wim / install.wim（含分卷 SWM）"),
         .init(title: "拆 install 镜像为 <4GiB swm"),
-        .init(title: "建 disk1：GPT + FAT32"),
+        .init(title: "建安装介质 disk1 + 空白系统盘 disk0"),
         .init(title: "写入引导文件、boot.wim、install*.swm、应答文件"),
         .init(title: "生成首启 vars.fd"),
     ]
+
+    /// 空白系统盘逻辑容量（稀疏，未写块不占空间）。Win11 ARM64 落地约 18–24 GiB。
+    static let targetDiskBytes: UInt64 = 64 << 30
 
     /// 编译期未接入 wimlib 时，UI 直接把这条路标成不可用，避免假装成功。
     static var isCompiledIn: Bool {
@@ -190,6 +193,13 @@ final class OnDeviceProvisioner: ObservableObject {
                             unattend: unat,
                             progress: { self.overallProgress = 0.55 + $0 * 0.40 })
         mark(3, .done)
+
+        // 7) 空白系统盘 disk0：Setup 把 Windows 分到这块盘；已存在则绝不覆盖。
+        let targetDisk = dir.appendingPathComponent("windows11.img")
+        if !FileManager.default.fileExists(atPath: targetDisk.path) {
+            try InstallerMedia.createBlank(at: targetDisk, totalBytes: Self.targetDiskBytes)
+        }
+
         mark(4, .done)
         DeviceSetup.shared.refresh()
 
@@ -337,14 +347,46 @@ enum ProvisionScripts {
               <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
             </OSImage>
           </ImageInstall>
-          <UserData><AcceptEula>true</AcceptEula></UserData>
+          <UserData>
+            <AcceptEula>true</AcceptEula>
+            <ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>
+          </UserData>
         </component>
       </settings>
       <settings pass="oobeSystem">
+        <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+          <InputLocale>en-US</InputLocale>
+          <SystemLocale>en-US</SystemLocale>
+          <UILanguage>en-US</UILanguage>
+          <UserLocale>en-US</UserLocale>
+        </component>
         <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+          <RegisteredOwner>User</RegisteredOwner>
+          <RegisteredOrganization>WindowsiOS</RegisteredOrganization>
+          <TimeZone>China Standard Time</TimeZone>
+          <AutoLogon>
+            <Enabled>true</Enabled>
+            <Username>User</Username>
+            <Password><Value></Value><PlainText>true</PlainText></Password>
+            <LogonCount>1</LogonCount>
+          </AutoLogon>
+          <UserAccounts>
+            <LocalAccounts>
+              <LocalAccount wcm:action="add">
+                <Name>User</Name>
+                <DisplayName>User</DisplayName>
+                <Group>Administrators</Group>
+                <Description>Local administrator</Description>
+                <Password><Value></Value><PlainText>true</PlainText></Password>
+              </LocalAccount>
+            </LocalAccounts>
+          </UserAccounts>
           <OOBE>
             <HideEULAPage>true</HideEULAPage>
             <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+            <HideLocalAccountScreen>true</HideLocalAccountScreen>
+            <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+            <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
             <ProtectYourPC>3</ProtectYourPC>
           </OOBE>
         </component>

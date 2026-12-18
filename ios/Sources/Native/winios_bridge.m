@@ -490,7 +490,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _lastMachTicks = mach_absolute_time();
     _lastWfiTicks = 0;
     _lastWfiIdlePct = 0.0;
-    if (!haveDisk0 && haveInstaller) {
+    if (haveDisk0 && haveInstaller) {
+        _vmStatus = [NSString stringWithFormat:@"Unattended install: WinPE setting up Windows on system disk (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    } else if (!haveDisk0 && haveInstaller) {
         _vmStatus = [NSString stringWithFormat:@"Booting WinPE installer media (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
     } else {
         _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
