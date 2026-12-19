@@ -484,6 +484,10 @@ struct DeviceSetupView: View {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 13))
                 .foregroundStyle(WinTheme.ok)
+            WinIconButton(icon: "trash", tint: WinTheme.danger, help: "移除 installer.img（装完后可清掉，释放 12GB）") {
+                try? FileManager.default.removeItem(at: setup.machineDir.appendingPathComponent("installer.img"))
+                setup.refresh()
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
@@ -502,6 +506,8 @@ struct DeviceSetupView: View {
     private var isoState: WinStepState {
         if provisioner.running { return .active }
         if provisioner.overallProgress >= 1.0 { return .done }
+        // 失败后保留高亮，配合红色报错条定位问题
+        if provisioner.errorText != nil { return .active }
         return .waiting
     }
 

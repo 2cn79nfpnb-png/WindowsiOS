@@ -776,7 +776,8 @@ int winimg_probe_disk(const char *path) {
     uint64_t entries_lba = get64(hdr + 72);
     uint32_t nent = get32(hdr + 80), esz = get32(hdr + 84);
     if (nent > 256) nent = 256;
-    if (esz >= 128 && esz <= 1024) {
+    if (entries_lba == 0 || entries_lba > (1ull << 40)) entries_lba = 0;
+    if (esz >= 128 && esz <= 1024 && entries_lba) {
         uint64_t esp_first = 0;
         uint8_t ent[128];
         for (uint32_t i = 0; i < nent; i++) {

@@ -78,12 +78,16 @@ final class OnDeviceProvisioner: ObservableObject {
         defer { running = false }
         errorText = nil
         note = nil
+        // 重试时必须清掉上一轮残留的步骤状态与进度，否则失败标记会一直挂着
+        steps = Self.plan
+        overallProgress = 0
 
         #if WINIOS_HAVE_WIMLIB
         do {
             try await runPipeline(isoURL: isoURL, dir: dir)
         } catch {
             Self.removeQuiet(dir.appendingPathComponent("installer.img"))
+            Self.removeIntermediates(dir)
             errorText = error.localizedDescription
         }
         #endif
@@ -183,8 +187,16 @@ final class OnDeviceProvisioner: ObservableObject {
             throw provisionErr("找不到 BOOTAA64.EFI。尝试路径：\(Self.efiCandidates.joined(separator: "、"))；ISO 可见条目（前 20）：\(entries.prefix(20).joined(separator: ", "))")
         }
 
-        // 7) 建盘 + 塞引导文件、boot.wim、install*.swm、Autounattend.xml
+        // 7) 空白系统盘 disk0：Setup 把 Windows 分到这块盘；已存在则绝不覆盖。
         mark(3, .running)
+        let targetDisk = dir.appendingPathComponent("windows11.img")
+        if !FileManager.default.fileExists(atPath: targetDisk.path) {
+            try InstallerMedia.createBlank(at: targetDisk, totalBytes: Self.targetDiskBytes)
+        }
+        mark(3, .done)
+
+        // 8) 建盘 + 塞引导文件、boot.wim、install*.swm、Autounattend.xml
+        mark(4, .running)
         let media = dir.appendingPathComponent("installer.img")
         try Self.buildMedia(at: media,
                             bootEfi: efiData,
@@ -192,18 +204,12 @@ final class OnDeviceProvisioner: ObservableObject {
                             swms: swms,
                             unattend: unat,
                             progress: { self.overallProgress = 0.55 + $0 * 0.40 })
-        mark(3, .done)
-
-        // 7) 空白系统盘 disk0：Setup 把 Windows 分到这块盘；已存在则绝不覆盖。
-        let targetDisk = dir.appendingPathComponent("windows11.img")
-        if !FileManager.default.fileExists(atPath: targetDisk.path) {
-            try InstallerMedia.createBlank(at: targetDisk, totalBytes: Self.targetDiskBytes)
-        }
-
         mark(4, .done)
+        // 中间产物（boot.wim / install*.swm / 应答文件）已打进 installer.img，删掉释放约 10GiB
+        Self.removeIntermediates(dir)
         DeviceSetup.shared.refresh()
 
-        // 8) NVRAM：只有随包带了模板才写，否则保留用户已导入的 vars.fd
+        // 9) NVRAM：只有随包带了模板才写，否则保留用户已导入的 vars.fd
         mark(5, .running)
         if let tpl = Bundle.main.url(forResource: "vars-template", withExtension: "fd") {
             let dst = dir.appendingPathComponent("vars.fd")
@@ -299,6 +305,18 @@ final class OnDeviceProvisioner: ObservableObject {
 
     private static func removeQuiet(_ u: URL) {
         try? FileManager.default.removeItem(at: u)
+    }
+
+    /// 清理装机中间产物：已搬出/拆好的 WIM、SWM、应答文件、临时引导文件。
+    /// 不碰 installer.img / windows11.img / code.fd / vars.fd。
+    private static func removeIntermediates(_ dir: URL) {
+        let fm = FileManager.default
+        for name in ["boot.wim", "install.wim", "Autounattend.xml", "BOOTAA64.EFI"] {
+            removeQuiet(dir.appendingPathComponent(name))
+        }
+        let swms = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension.lowercased() == "swm" } ?? []
+        swms.forEach { removeQuiet($0) }
     }
 
     private func mark(_ i: Int, _ s: ProvisionStep.State) {
