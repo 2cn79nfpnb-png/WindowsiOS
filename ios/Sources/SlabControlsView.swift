@@ -89,12 +89,29 @@ struct SlabKeyboardView: View {
         }
         .frame(height: 202)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.96))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.078, green: 0.094, blue: 0.145).opacity(0.97),
+                            Color(red: 0.030, green: 0.038, blue: 0.066).opacity(0.97),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [WinTheme.iceDim.opacity(0.36), Color.white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.75
+                        )
+                )
+                .shadow(color: .black.opacity(0.55), radius: 18, x: 0, y: 8)
         )
     }
 
@@ -123,20 +140,35 @@ struct SlabKeyboardView: View {
                     Text(key.label).font(.system(size: 15, weight: .medium))
                 }
             }
-            .foregroundStyle(active ? Color(red: 0.06, green: 0.10, blue: 0.16) : Color.white.opacity(0.92))
+            .foregroundStyle(active ? Color(red: 0.06, green: 0.10, blue: 0.16) : (key.accent ? WinTheme.danger : Color.white.opacity(0.92)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(active
-                          ? Color(red: 0.80, green: 0.88, blue: 1.0)
-                          : Color(red: 0.15, green: 0.17, blue: 0.22))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(keyFill(active: active, accent: key.accent))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.white.opacity(active ? 0 : 0.10), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(active ? Color.white.opacity(0.55) : Color.white.opacity(0.10), lineWidth: 0.5)
             )
+            .shadow(color: Color.black.opacity(0.35), radius: 1.5, x: 0, y: 1)
         }
         .buttonStyle(.plain)
+    }
+
+    private func keyFill(active: Bool, accent: Bool) -> AnyShapeStyle {
+        if active { return AnyShapeStyle(WinTheme.iceFill) }
+        if accent {
+            return AnyShapeStyle(LinearGradient(
+                colors: [WinTheme.danger.opacity(0.36), WinTheme.danger.opacity(0.18)],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
+        }
+        return AnyShapeStyle(LinearGradient(
+            colors: [Color(red: 0.20, green: 0.235, blue: 0.32), Color(red: 0.115, green: 0.135, blue: 0.195)],
+            startPoint: .top,
+            endPoint: .bottom
+        ))
     }
 
     private func isLatched(_ key: SlabKey) -> Bool {
@@ -206,10 +238,21 @@ struct SlabControlsView: View {
                     withAnimation(.snappy(duration: 0.22)) { keyboardUp.toggle() }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .padding(.vertical, 7)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .background(Capsule().fill(Color(red: 0.040, green: 0.052, blue: 0.090).opacity(0.72)))
+            .overlay(
+                Capsule().strokeBorder(
+                    LinearGradient(
+                        colors: [WinTheme.iceDim.opacity(0.38), Color.white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.7
+                )
+            )
+            .shadow(color: .black.opacity(0.50), radius: 14, x: 0, y: 6)
             .padding(.bottom, keyboardUp ? 6 : 22)
         }
         .animation(.snappy(duration: 0.22), value: keyboardUp)
@@ -222,19 +265,21 @@ struct SlabControlsView: View {
             action()
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12, weight: .medium))
-                if title.count > 3 {
-                    Text(title).font(.system(size: 11, weight: .medium))
-                }
+                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                Text(title).font(.system(size: 11.5, weight: .semibold))
             }
-            .foregroundStyle(prominent ? Color(red: 0.05, green: 0.07, blue: 0.11) : .white.opacity(0.92))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .foregroundStyle(prominent ? Color(red: 0.04, green: 0.06, blue: 0.11) : .white.opacity(0.94))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8.5)
             .background(
                 Capsule().fill(prominent
-                               ? Color(red: 0.82, green: 0.89, blue: 1.0)
-                               : Color.black.opacity(0.38))
+                               ? AnyShapeStyle(WinTheme.iceFill)
+                               : AnyShapeStyle(Color.white.opacity(0.075)))
             )
+            .overlay(
+                Capsule().strokeBorder(prominent ? Color.white.opacity(0.55) : WinTheme.iceDim.opacity(0.20), lineWidth: 0.6)
+            )
+            .shadow(color: prominent ? WinTheme.cyan.opacity(0.28) : Color.clear, radius: 8, x: 0, y: 3)
         }
         .buttonStyle(.plain)
     }

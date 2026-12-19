@@ -590,115 +590,112 @@ struct SessionView: View {
     // MARK: - 3. SURFACE_LAPTOP_ULTRA Boot / Portal Hero Overlay
 
     private func surfaceHeroBootOverlay(viewportSize: CGSize, laptopActive: Bool) -> some View {
-        VStack(spacing: laptopActive ? 11 : 16) {
-            HStack(spacing: 9) {
-                WindowsLogoMark(size: laptopActive ? 14 : 17, color: .white)
-                Text("SURFACE LAPTOP ULTRA")
-                    .font(.system(size: laptopActive ? 13.5 : 15.5, weight: .semibold, design: .monospaced))
-                    .tracking(2.0)
-                    .foregroundStyle(.white)
-            }
-
-            Text("DEVICE_NAME = IPHONE_DUO_ARM64")
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .tracking(1.4)
-                .foregroundStyle(Color(red: 0.72, green: 0.82, blue: 1.0).opacity(0.65))
-
-            Text(vm.vmStatusText)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(.white.opacity(0.82))
-                .multilineTextAlignment(.center)
-
-            if vm.isUnpacking {
-                ProgressView(value: vm.unpackProgress, total: 1.0)
-                    .tint(.white)
-                    .frame(maxWidth: 260)
-            }
-
-            HStack(spacing: 14) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(vm.isJITLive ? Color.white : Color.orange)
-                        .frame(width: 5.5, height: 5.5)
-                    Text(vm.isJITLive ? "TXM JIT LIVE" : vm.jitStatusText.uppercased())
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.80))
-                }
-
-                Text("·")
-                    .foregroundStyle(.white.opacity(0.35))
-
-                Text("\(vm.availableMemoryMB) MB HEADROOM")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.60))
-            }
-
-            if !vm.isUnpacking {
-                HStack(spacing: 10) {
-                    if !vm.isJITLive {
-                        Button {
-                            vm.requestStikDebugJIT()
-                        } label: {
-                            Text("ENABLE JIT")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .tracking(1.0)
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Button {
-                        vm.showSetup = true
-                    } label: {
-                        Image(systemName: "folder.badge.gearshape")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        vm.startOrRetry()
-                    } label: {
-                        Text(vm.isJITLive ? "BOOT WINDOWS 11" : "RETRY BOOT")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .tracking(1.1)
-                            .foregroundStyle(Color(red: 0.04, green: 0.05, blue: 0.09))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Color(red: 0.92, green: 0.95, blue: 1.0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(laptopActive ? 18 : 26)
-        .frame(maxWidth: 420)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(red: 0.04, green: 0.052, blue: 0.088).opacity(0.92))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.74, green: 0.84, blue: 1.0).opacity(0.32),
-                            Color(red: 0.40, green: 0.50, blue: 0.72).opacity(0.10),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
+        ZStack {
+            // Soft aurora halo behind the panel
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(
+                    RadialGradient(
+                        colors: [WinTheme.blue.opacity(0.30), WinTheme.cyan.opacity(0.10), Color.clear],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 260
+                    )
                 )
-        )
-        .shadow(color: .black.opacity(0.70), radius: 24, x: 0, y: 10)
+                .blur(radius: 26)
+
+            VStack(spacing: laptopActive ? 11 : 15) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(WinTheme.aurora)
+                            .frame(width: laptopActive ? 28 : 32, height: laptopActive ? 28 : 32)
+                            .shadow(color: WinTheme.blue.opacity(0.6), radius: 10, x: 0, y: 4)
+                        WindowsLogoMark(size: laptopActive ? 13 : 15, color: Color(red: 0.02, green: 0.04, blue: 0.09))
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("SURFACE LAPTOP ULTRA")
+                            .font(.system(size: laptopActive ? 13 : 14.5, weight: .bold, design: .monospaced))
+                            .tracking(1.8)
+                            .foregroundStyle(.white)
+                        Text("DEVICE_NAME = IPHONE_DUO_ARM64")
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .tracking(1.4)
+                            .foregroundStyle(WinTheme.iceDim.opacity(0.65))
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                Text(vm.vmStatusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(WinTheme.ice.opacity(0.88))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if vm.isUnpacking {
+                    WinProgressBar(value: vm.unpackProgress, tint: WinTheme.cyan)
+                        .frame(maxWidth: 260)
+                }
+
+                HStack(spacing: 8) {
+                    WinStatusPill(
+                        text: vm.isJITLive ? "TXM JIT LIVE" : vm.jitStatusText.uppercased(),
+                        tint: vm.isJITLive ? WinTheme.ok : WinTheme.warn,
+                        filled: false
+                    )
+                    WinStatusPill(text: "\(vm.availableMemoryMB) MB HEADROOM", tint: WinTheme.iceDim, filled: false)
+                }
+
+                if !vm.isUnpacking {
+                    HStack(spacing: 9) {
+                        if !vm.isJITLive {
+                            WinActionButton(title: "ENABLE JIT", icon: "bolt.fill", kind: .secondary) {
+                                vm.requestStikDebugJIT()
+                            }
+                        }
+
+                        WinActionButton(title: "", icon: "folder.badge.gearshape", kind: .secondary) {
+                            vm.showSetup = true
+                        }
+                        .accessibilityLabel("装机向导")
+
+                        WinActionButton(
+                            title: vm.isJITLive ? "BOOT WINDOWS 11" : "RETRY BOOT",
+                            icon: "play.fill",
+                            kind: .primary
+                        ) {
+                            vm.startOrRetry()
+                        }
+                    }
+                }
+            }
+            .padding(laptopActive ? 18 : 22)
+            .frame(maxWidth: 420)
+            .background(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [WinTheme.surface.opacity(0.94), WinTheme.inkMid.opacity(0.92)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                WinTheme.iceDim.opacity(0.55),
+                                Color.white.opacity(0.07),
+                                Color.black.opacity(0.40),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+            )
+            .shadow(color: .black.opacity(0.72), radius: 28, x: 0, y: 12)
+        }
     }
 }
