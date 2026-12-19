@@ -2,6 +2,7 @@
 #import "winios_bridge.h"
 
 #include "hvsparse.h"
+#include "imgbuild.h"
 #include "share.h"
 #include "winios_jit.h"
 #include "perf_stats.h"
@@ -15,6 +16,24 @@
 #include <sys/stat.h>
 
 static WinIOSBridge *s_shared_bridge = nil;
+
+/* 系统盘是否已经装好一套可直启的 Windows：
+ *   1) GPT 里有 NTFS 数据分区；
+ *   2) ESP 的 FAT32 里出现后备引导器 \EFI\BOOT\BOOTAA64.EFI（bcdboot 在装机
+ *      收尾阶段才写，中途失败/中断的盘不会有）；
+ *   3) 实际落盘 ≥ 6GiB（排除只有分区表没有系统的空壳）。
+ * 三条同时成立才卸下安装介质，否则一律保留 installer.img 继续走 WinPE。 */
+static BOOL winios_system_disk_installed(NSString *diskPath) {
+    if (diskPath.length == 0) return NO;
+    int st = winimg_probe_disk(diskPath.fileSystemRepresentation);
+    if (st <= 0) return NO;
+    if ((st & (WINIMG_DISK_ESP_BOOT | WINIMG_DISK_HAS_NTFS)) !=
+        (WINIMG_DISK_ESP_BOOT | WINIMG_DISK_HAS_NTFS)) return NO;
+    struct stat sb;
+    if (stat(diskPath.fileSystemRepresentation, &sb) != 0) return NO;
+    uint64_t alloc = (uint64_t)sb.st_blocks * 512ull;
+    return alloc >= (6ull << 30);
+}
 
 @interface WinIOSBridge () {
     BOOL _vmRunning;
@@ -449,6 +468,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL haveDisk0 = [fm fileExistsAtPath:diskPath];
     BOOL haveInstaller = [fm fileExistsAtPath:installerPath];
+    /* 装机已收尾：卸下安装介质，把首启权交还系统盘（固件回退到 ESP 后备引导器），
+     * 避免 NVRAM 无 Boot 项时再次落进 WinPE 反复回装。 */
+    BOOL systemReady = haveDisk0 && winios_system_disk_installed(diskPath);
+    BOOL attachInstaller = haveInstaller && !systemReady;
 
     _configuredRamMB = ramMB;
     /* 小内存直板机（<=3GB 客户机）留给翻译缓存的余量太薄，4 个 vCPU 反而更容易被 jetsam 收掉 */
@@ -459,7 +482,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
         .disk0 = haveDisk0 ? diskPath.fileSystemRepresentation : NULL,
-        .disk1 = haveInstaller ? installerPath.fileSystemRepresentation : NULL,
+        .disk1 = attachInstaller ? installerPath.fileSystemRepresentation : NULL,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -493,7 +516,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _lastMachTicks = mach_absolute_time();
     _lastWfiTicks = 0;
     _lastWfiIdlePct = 0.0;
-    if (haveDisk0 && haveInstaller) {
+    if (systemReady) {
+        _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 from system disk (%d vCPUs, %llu MB RAM)%@", _configuredCPUs, _configuredRamMB, haveInstaller ? @" - installer detached" : @""];
+    } else if (haveDisk0 && haveInstaller) {
         _vmStatus = [NSString stringWithFormat:@"Unattended install: WinPE setting up Windows on system disk (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
     } else if (!haveDisk0 && haveInstaller) {
         _vmStatus = [NSString stringWithFormat:@"Booting WinPE installer media (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];

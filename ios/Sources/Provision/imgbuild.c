@@ -4,6 +4,7 @@
 #include "imgbuild.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -623,4 +624,178 @@ int winimg_create_blank(const char *path, uint64_t total_bytes, char *err, size_
     fsync(fileno(f));
     fclose(f);
     return 0;
+}
+
+/* ---------------- 目标盘装机状态探针（只读） ---------------- */
+
+/* Microsoft Basic Data（NTFS 数据分区），GPT 磁盘小端形式 */
+static const uint8_t kBasicDataType[16] = {
+    0xA2,0xA0,0xD0,0xEB,0xE5,0xB9,0x33,0x44,0x87,0xC0,0x68,0xB6,0xB7,0x26,0x99,0xC7 };
+
+static uint16_t get16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8)); }
+static uint64_t get64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+
+/* 把普通文件名压成 8.3 目录项名（大写、空格补齐）。不支持长文件名。 */
+static void sfn_of(const char *name, uint8_t out[11]) {
+    memset(out, ' ', 11);
+    int i = 0, o = 0;
+    while (name[i] && name[i] != '.' && o < 8) {
+        char c = name[i++];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        out[o++] = (uint8_t)c;
+    }
+    if (name[i] == '.') i++;
+    o = 8;
+    while (name[i] && o < 11) {
+        char c = name[i++];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        out[o++] = (uint8_t)c;
+    }
+}
+
+typedef struct {
+    int      fd;
+    uint32_t bps, spc, rsv, nfats, fatsz32, root, maxclus;
+    uint64_t part_off;                 /* 分区起始绝对偏移（字节） */
+    uint64_t fat_off, data_off;        /* 均相对文件开头 */
+    uint64_t cl_bytes;
+} FatProbe;
+
+static int fat_cluster_off(const FatProbe *p, uint32_t c, uint64_t *off) {
+    if (c < 2 || c > p->maxclus + 1) return -1;
+    *off = p->data_off + (uint64_t)(c - 2) * p->cl_bytes;
+    return 0;
+}
+
+static uint32_t fat_next(const FatProbe *p, uint32_t c) {
+    uint8_t b[4];
+    off_t o = (off_t)(p->fat_off + (uint64_t)c * 4);
+    if (pread(p->fd, b, 4, o) != 4) return 0x0FFFFFFFu;
+    return get32(b) & FAT_MASK;
+}
+
+/* 在目录簇链里找 8.3 名匹配项。命中返回 0；未命中或读失败返回 -1。 */
+static int fat_dir_find(const FatProbe *p, uint32_t dir, const uint8_t sfn[11],
+                        uint32_t *out_cluster, uint8_t *out_attr, uint8_t *buf) {
+    uint32_t c = dir;
+    int hops = 0;
+    while (c >= 2 && c < 0x0FFFFFF8u && hops++ < 65536) {
+        uint64_t off;
+        if (fat_cluster_off(p, c, &off)) return -1;
+        if (pread(p->fd, buf, (size_t)p->cl_bytes, (off_t)off) != (ssize_t)p->cl_bytes) return -1;
+        for (size_t e = 0; e + 32 <= (size_t)p->cl_bytes; e += 32) {
+            uint8_t *d = buf + e;
+            if (d[0] == 0x00) return -1;              /* 目录结束 */
+            if (d[0] == 0xE5) continue;               /* 已删除 */
+            uint8_t attr = d[11];
+            if (attr == 0x0F) continue;               /* LFN 槽 */
+            if (attr & 0x08) continue;                /* 卷标 */
+            if (memcmp(d, sfn, 11) == 0) {
+                *out_cluster = ((uint32_t)get16(d + 20) << 16) | get16(d + 26);
+                *out_attr = attr;
+                return 0;
+            }
+        }
+        c = fat_next(p, c);
+    }
+    return -1;
+}
+
+/* 顺序下钻若干级目录，最后一级必须是普通文件。 */
+static int fat_has_file(FatProbe *p, const char *const *parts, int n, uint8_t *buf) {
+    uint32_t c = p->root;
+    for (int i = 0; i < n; i++) {
+        uint8_t sfn[11];
+        sfn_of(parts[i], sfn);
+        uint32_t nc = 0;
+        uint8_t attr = 0;
+        if (fat_dir_find(p, c, sfn, &nc, &attr, buf)) return 0;
+        if (i == n - 1) return (attr & 0x10) ? 0 : 1;
+        if (!(attr & 0x10)) return 0;
+        c = nc;
+    }
+    return 0;
+}
+
+/* ESP 的 FAT32 里是否存在后备引导器 \EFI\BOOT\BOOTAA64.EFI（或 bootmgfw 的备份路径）。 */
+static int esp_has_boot_loader(int fd, uint64_t part_lba) {
+    uint8_t bs[SEC];
+    if (pread(fd, bs, SEC, (off_t)(part_lba * SEC)) != (ssize_t)SEC) return 0;
+    if (bs[510] != 0x55 || bs[511] != 0xAA) return 0;
+    if (memcmp(bs + 82, "FAT32", 5) != 0) return 0;
+
+    FatProbe p;
+    memset(&p, 0, sizeof p);
+    p.fd = fd;
+    p.bps = get16(bs + 11);
+    p.spc = bs[13];
+    p.rsv = get16(bs + 14);
+    p.nfats = bs[16];
+    p.fatsz32 = get32(bs + 36);
+    p.root = get32(bs + 44);
+    uint32_t tot32 = get32(bs + 32);
+    if ((p.bps != 512 && p.bps != 1024 && p.bps != 2048 && p.bps != 4096)) return 0;
+    if (p.spc == 0 || (p.spc & (p.spc - 1)) != 0 || p.spc > 128) return 0;
+    if (p.rsv == 0 || p.nfats == 0 || p.fatsz32 == 0 || tot32 == 0) return 0;
+    uint64_t meta = (uint64_t)p.rsv + (uint64_t)p.nfats * p.fatsz32;
+    if (meta >= tot32) return 0;
+    uint32_t data_secs = tot32 - (uint32_t)meta;
+    p.maxclus = data_secs / p.spc;
+    if (p.maxclus < 65525u) return 0;                 /* 不是 FAT32 簇量 */
+    p.cl_bytes = (uint64_t)p.bps * p.spc;
+    if (p.cl_bytes > (1u << 20)) return 0;
+    p.part_off = part_lba * SEC;
+    p.fat_off = p.part_off + (uint64_t)p.rsv * p.bps;
+    p.data_off = p.part_off + meta * p.bps;
+
+    uint8_t *buf = malloc((size_t)p.cl_bytes);
+    if (!buf) return 0;
+    static const char *const kFallback[] = { "EFI", "BOOT", "BOOTAA64.EFI" };
+    static const char *const kMgr[] = { "EFI", "BOOT", "BOOTMGFW.EFI" };
+    int ok = fat_has_file(&p, kFallback, 3, buf) || fat_has_file(&p, kMgr, 3, buf);
+    free(buf);
+    return ok;
+}
+
+int winimg_probe_disk(const char *path) {
+    if (!path) return -EINVAL;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -errno;
+    int state = 0;
+    uint8_t hdr[SEC];
+    if (pread(fd, hdr, SEC, (off_t)SEC) != (ssize_t)SEC || memcmp(hdr, "EFI PART", 8) != 0) {
+        close(fd);
+        return 0;                                     /* 空盘 / 未分区 */
+    }
+    state |= WINIMG_DISK_HAS_GPT;
+
+    uint64_t entries_lba = get64(hdr + 72);
+    uint32_t nent = get32(hdr + 80), esz = get32(hdr + 84);
+    if (nent > 256) nent = 256;
+    if (esz >= 128 && esz <= 1024) {
+        uint64_t esp_first = 0;
+        uint8_t ent[128];
+        for (uint32_t i = 0; i < nent; i++) {
+            off_t o = (off_t)(entries_lba * SEC + (uint64_t)i * esz);
+            if (pread(fd, ent, 128, o) != 128) break;
+            int zero = 1;
+            for (int k = 0; k < 16; k++) if (ent[k]) { zero = 0; break; }
+            if (zero) continue;
+            uint64_t first = get64(ent + 32), last = get64(ent + 40);
+            if (first == 0 || last < first) continue;
+            if (memcmp(ent, kEspType, 16) == 0) {
+                state |= WINIMG_DISK_HAS_ESP;
+                if (!esp_first) esp_first = first;
+            } else if (memcmp(ent, kBasicDataType, 16) == 0) {
+                state |= WINIMG_DISK_HAS_NTFS;
+            }
+        }
+        if (esp_first && esp_has_boot_loader(fd, esp_first)) state |= WINIMG_DISK_ESP_BOOT;
+    }
+    close(fd);
+    return state;
 }

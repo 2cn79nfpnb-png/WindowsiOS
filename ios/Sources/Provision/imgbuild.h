@@ -50,6 +50,18 @@ uint64_t winimg_free_bytes(void);
 /* 分区起点（字节），调试用 */
 uint64_t winimg_partition_offset(void);
 
+/* 目标盘（windows11.img）装机状态位掩码，见 WINIMG_DISK_* */
+#define WINIMG_DISK_HAS_GPT    0x1
+#define WINIMG_DISK_HAS_ESP    0x2
+#define WINIMG_DISK_HAS_NTFS   0x4
+#define WINIMG_DISK_ESP_BOOT   0x8
+
+/* 只读探针：解析目标盘 GPT，并在 ESP 的 FAT32 里找后备引导器
+ * （\EFI\BOOT\BOOTAA64.EFI，bcdboot 在装机收尾阶段才写入）。
+ * 返回状态位掩码（>=0）；打不开或读失败返回负 errno。
+ * 空盘返回 0。 */
+int winimg_probe_disk(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

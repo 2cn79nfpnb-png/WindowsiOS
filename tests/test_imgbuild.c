@@ -72,6 +72,24 @@ int main(void) {
     printf("free after writes: %llu bytes\n", (unsigned long long)winimg_free_bytes());
     rc = winimg_close(err, sizeof err);
     printf("close rc=%d %s\n", rc, err);
+    if (rc) return rc;
+
+    {
+        int st = winimg_probe_disk(IMG);
+        printf("probe installer media -> 0x%x (expect 0xb)\n", st);
+        if (st != (WINIMG_DISK_HAS_GPT | WINIMG_DISK_HAS_ESP | WINIMG_DISK_ESP_BOOT)) return 1;
+
+        const char *blank = "/tmp/winimg-blank.img";
+        remove(blank);
+        if (winimg_create_blank(blank, 1ull << 30, err, sizeof err)) { printf("blank: %s\n", err); return 1; }
+        st = winimg_probe_disk(blank);
+        printf("probe blank disk -> 0x%x (expect 0x0)\n", st);
+        remove(blank);
+        if (st != 0) return 1;
+
+        printf("probe missing file -> %d (expect negative)\n", winimg_probe_disk("/tmp/winimg-nonexistent.img"));
+        if (winimg_probe_disk("/tmp/winimg-nonexistent.img") >= 0) return 1;
+    }
 
     printf("\nnow run: python3 tests/verify_imgbuild.py %s\n", IMG);
     return rc;

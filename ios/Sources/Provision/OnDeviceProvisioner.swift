@@ -339,6 +339,11 @@ enum ProvisionScripts {
               </ModifyPartitions>
             </Disk>
           </DiskConfiguration>
+          <DynamicUpdate>
+            <Enable>false</Enable>
+            <WillShowUI>Never</WillShowUI>
+            <InstallUpdates>false</InstallUpdates>
+          </DynamicUpdate>
           <ImageInstall>
             <OSImage>
               <InstallFrom>

@@ -79,14 +79,15 @@
    | `Autounattend.xml` | 无人值守应答：EFI 300MB + MSR 16MB + 其余 NTFS，装到磁盘 0，`INDEX=1`；预建本地管理员 `User`（空密码）+ 自动登录，隐藏全部 OOBE 页面 |
    | `vars.fd` | NVRAM（模板或你导入的） |
 
-4. 启动模拟器：桥接层同时挂 disk0（空白系统盘）与 disk1（安装介质），UEFI 引导 WinPE；状态栏显示 `Unattended install: WinPE setting up Windows on system disk`。应答文件自动完成分区、落地镜像、写引导、建账户，中途无需点选。
+4. 启动模拟器：桥接层同时挂 disk0（空白系统盘）与 disk1（安装介质），UEFI 引导 WinPE；状态栏显示 `Unattended install: WinPE setting up Windows on system disk`。应答文件自动完成分区、落地镜像、写引导、建账户，中途无需点选。应答文件已显式关闭 DynamicUpdate（`Enable=false` / `WillShowUI=Never` / `InstallUpdates=false`），离线装机时不会卡在「正在检查更新」。
 
 ## 3. 装机后的首启与切盘
 
-- 安装介质是 `disk1`，目标系统盘是 `disk0`。WinPE 跑完 `bcdboot` 把引导写回 `disk0` 后，重启应进 Windows 首次准备；若又回到 WinPE，说明主盘引导项没写好，关机后重跑一次安装介质引导。
+- 安装介质是 `disk1`，目标系统盘是 `disk0`。WinPE 跑完 `bcdboot` 把引导写回 `disk0` 后，重启应进 Windows 首次准备。
+- **自动退役安装介质**：每次启动前桥接层跑只读探针 `winimg_probe_disk()` 检查 `windows11.img`——GPT 里有 NTFS 数据分区、ESP 的 FAT32 里出现后备引导器 `\EFI\BOOT\BOOTAA64.EFI`（bcdboot 收尾阶段才写）、且实际落盘 ≥ 6 GiB，三条全满足才判定「已装好」。此时启动链自动不挂 `installer.img`（状态栏显示 `Running Windows 11 ARM64 from system disk ... - installer detached`），固件回退到系统盘 ESP 引导，不再依赖 NVRAM 里有没有 Windows Boot Manager 项，也不会再落进 WinPE 反复回装。三条任一不满足（空盘、只分了区、装到一半中断）则维持原行为继续挂介质走 WinPE。
 - 应答文件已做：跳过密钥页、隐藏 EULA / 联网账户 / 本地账户创建 / OEM 注册 / 无线页面，`ProtectYourPC=3`，时区 `China Standard Time`，预建管理员 `User` 并自动登录一次；正常情况下 OOBE 全程不弹窗。
 - 多镜像版本的 ISO：固定装 `INDEX=1`，界面会用橙色提示镜像数量；想装别的版本需换源镜像。
-- 已知残留风险：① Win11 安装器校验 TPM2.0 / SecureBoot / 内存（≥4GB）。本模拟器带一个**实验性、可选**的 TPM2 CRB 桩（默认关闭，桥接属性 `experimentalTpm` 或环境变量 `HV_TPM=1` 打开）；它只应答 Startup / SelfTest / GetCapability / GetRandom 这类最小命令，**不是真实 TPM**——无背书密钥、无 NV 存储、无真实 PCR 度量、无 attestation。固件是否枚举该桩、Windows 驱动初始化后是否认它，均未真机验证；被校验卡住时仍需换精简版镜像或电脑端置备。② 装完重启的引导顺序仍由 `vars.fd` NVRAM 决定，仓库未内置 `vars-template.fd`，若重启回介质盘需手动移除 `installer.img` 后再启动。
+- 已知残留风险：① Win11 安装器校验 TPM2.0 / SecureBoot / 内存（≥4GB）。本模拟器带一个**实验性、可选**的 TPM2 CRB 桩（默认关闭，桥接属性 `experimentalTpm` 或环境变量 `HV_TPM=1` 打开）；它只应答 Startup / SelfTest / GetCapability / GetRandom 这类最小命令，**不是真实 TPM**——无背书密钥、无 NV 存储、无真实 PCR 度量、无 attestation。固件是否枚举该桩、Windows 驱动初始化后是否认它，均未真机验证；被校验卡住时仍需换精简版镜像或电脑端置备。② 装完重启的引导顺序：仓库未内置 `vars-template.fd`，NVRAM 里可能没有持久化的 Windows Boot Manager 项；本版由「已装好即卸介质」兜底（见第 3 节），仍保留 `installer.img` 文件本身不删，探针判定条件不满足时照旧走 WinPE。
 
 ## 4. 直板机按键 / 入口速查
 
@@ -119,7 +120,7 @@
 | 卡在 Waiting for debugger | JIT 工具未 attach / 配对失效 | 打开 JIT 工具重新 attach；确认开发者模式已开 |
 | WinPE 起来后没自动分区 | 应答文件未被读取 / 镜像索引不符 | 确认介质根目录有 `Autounattend.xml`；多镜像时 INDEX=1 是否对应正确版本 |
 | 安装器报 TPM2.0 / SecureBoot / 内存不符合要求 | TPM 桩是实验性最小应答，非真实 TPM；SecureBoot 未实现 | 打开 `experimentalTpm`（`HV_TPM=1`）后重试；仍被拒就换已绕过校验的精简版镜像，或电脑端置备后走路线 A |
-| 装完重启又回到 WinPE | 引导顺序仍指向 disk1，主盘引导未写好 | 关机后移除 `installer.img` 再启动；必要时重跑一次 WinPE |
+| 装完重启又回到 WinPE | 探针未判为「已装好」（通常意味着 bcdboot 没写进 ESP，主盘引导确实缺失），于是仍挂介质引导 | 看状态栏是否出现 `from system disk ... installer detached`；没有则说明系统盘不是可直启状态：重跑一次 WinPE 安装，或关机后手动移除 `installer.img` 排查主盘 |
 
 ## 7. 目录与产物对照（`Machines/Win11/`）
 
