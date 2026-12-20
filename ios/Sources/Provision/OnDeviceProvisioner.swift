@@ -15,6 +15,7 @@
 // 也就省掉了 ExFAT/NTFS 写入器这一整块。
 
 import Foundation
+import Darwin
 
 struct ProvisionStep {
     let title: String
@@ -251,7 +252,9 @@ enum ProvisionEngine {
         var swms: [URL] = []
 
         if installWims.count == 1 {
+            WinLog.info("PROV", "copy install.wim start offset=\(installWims[0].offset) bytes=\(mib(installWims[0].bytes))MiB")
             try iso.copy(installWims[0], to: installDst, progress: subProgress(0.25, 0.20))
+            WinLog.info("PROV", "copy install.wim done footprint=\(winlog_footprint_mb())MB")
         } else {
             for (i, w) in installWims.enumerated() {
                 let name = i == 0 ? "install.swm" : "install\(i + 1).swm"
@@ -262,7 +265,9 @@ enum ProvisionEngine {
                 swms.append(dst)
             }
         }
+        WinLog.info("PROV", "copy boot.wim start bytes=\(mib(boot.bytes))MiB")
         try iso.copy(boot, to: bootDst, progress: subProgress(0.45, 0.05))
+        WinLog.info("PROV", "copy boot.wim done footprint=\(winlog_footprint_mb())MB")
         mark(1, .done)
 
         // 4) 单文件 install.wim → swm 分卷；已分卷的直接校验非空
@@ -716,30 +721,46 @@ final class IsoImage {
     }
 
     func copy(_ wim: CarvedWim, to dst: URL, progress: (Double) -> Void) throws {
-        guard let inFH = FileHandle(forReadingAtPath: url.path) else {
-            throw provisionErr("打不开 ISO")
-        }
-        defer { try? inFH.close() }
+        // 用 POSIX read/write + 复用缓冲区搬运整段 WIM：不经过 FileHandle/Data 包装，
+        // 避免大循环里临时对象堆积和 NSException，且可精确报 errno。
+        let inFD = open(url.path, O_RDONLY)
+        guard inFD >= 0 else { throw provisionErr("打不开 ISO（errno \(errno)）") }
+        defer { close(inFD) }
         try? FileManager.default.removeItem(at: dst)
-        FileManager.default.createFile(atPath: dst.path, contents: nil)
-        guard let out = FileHandle(forWritingAtPath: dst.path) else {
-            throw provisionErr("写不了 \(dst.lastPathComponent)")
+        let outFD = open(dst.path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+        guard outFD >= 0 else { throw provisionErr("写不了 \(dst.lastPathComponent)（errno \(errno)）") }
+        defer { close(outFD) }
+        guard lseek(inFD, off_t(wim.offset), SEEK_SET) == off_t(wim.offset) else {
+            throw provisionErr("ISO 定位失败（offset \(wim.offset)）")
         }
-        defer { try? out.close() }
-        try inFH.seek(toOffset: wim.offset)
+
+        let chunkSize = 4 << 20
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: chunkSize, alignment: 4096)
+        defer { buf.deallocate() }
 
         var left = wim.bytes
         var done: UInt64 = 0
+        var nextLog: UInt64 = 0
         while left > 0 {
-            let n = min(left, 4 << 20)
-            guard let b = try inFH.read(upToCount: Int(n)), !b.isEmpty else {
-                throw provisionErr("ISO 读中断")
+            let want = Int(min(UInt64(chunkSize), left))
+            let n = read(inFD, buf, want)
+            if n <= 0 { throw provisionErr("ISO 读中断（已读 \(done >> 20) MiB，errno \(errno)）") }
+            var off = 0
+            while off < n {
+                let w = write(outFD, buf + off, n - off)
+                if w <= 0 { throw provisionErr("写 \(dst.lastPathComponent) 失败（已写 \(done >> 20) MiB，errno \(errno)）") }
+                off += w
             }
-            out.write(b)
-            done += UInt64(b.count)
-            left -= UInt64(b.count)
+            done += UInt64(n)
+            left -= UInt64(n)
+            if done >= nextLog {
+                WinLog.info("IO", "copy \(dst.lastPathComponent) \(done >> 20)/\(wim.bytes >> 20) MiB footprint=\(winlog_footprint_mb())MB")
+                nextLog = done + (256 << 20)
+            }
             progress(Double(done) / Double(wim.bytes))
         }
+        fsync(outFD)
+        WinLog.info("IO", "copy \(dst.lastPathComponent) finished \(wim.bytes >> 20) MiB footprint=\(winlog_footprint_mb())MB")
     }
 
     private func readRange(at off: UInt64, count: Int) throws -> Data? {
