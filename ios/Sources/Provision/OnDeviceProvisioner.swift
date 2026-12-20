@@ -128,6 +128,18 @@ final class OnDeviceProvisioner: ObservableObject {
             throw provisionErr("boot.wim 候选大小异常（\(Self.mib(boot.bytes)) MiB）。候选：\(Self.describe(carved))")
         }
 
+        // 按真实镜像大小复核峰值占用：
+        //   建介质峰值 = 12 GiB 安装介质 + swm + boot.wim
+        //   固态压缩转换峰值 = 源 install.wim + 重压后的标准 WIM（约同量级）
+        let installTotal = installWims.reduce(UInt64(0)) { $0 + $1.bytes }
+        let mediaPeak = (12 << 30) + installTotal + boot.bytes + (512 << 20)
+        let convertPeak = installTotal * 2 + boot.bytes + (512 << 20)
+        let peakNeed = max(mediaPeak, convertPeak)
+        let freeNow = Self.availableFreeBytes(dir)
+        guard freeNow >= peakNeed else {
+            throw provisionErr("磁盘空间不足：这条镜像在装机峰值需要约 \(Self.mib(peakNeed)) MiB（含 12 GiB 安装介质），本机剩余 \(Self.mib(freeNow)) MiB。请先清理机器目录。")
+        }
+
         // 3) 搬出文件：单文件 → install.wim；原 ISO 已是分卷 → 直接落成 install*.swm
         let bootDst = dir.appendingPathComponent("boot.wim")
         let installDst = dir.appendingPathComponent("install.wim")
@@ -311,7 +323,7 @@ final class OnDeviceProvisioner: ObservableObject {
     /// 不碰 installer.img / windows11.img / code.fd / vars.fd。
     private static func removeIntermediates(_ dir: URL) {
         let fm = FileManager.default
-        for name in ["boot.wim", "install.wim", "Autounattend.xml", "BOOTAA64.EFI"] {
+        for name in ["boot.wim", "install.wim", "install.nonsolid.wim", "Autounattend.xml", "BOOTAA64.EFI"] {
             removeQuiet(dir.appendingPathComponent(name))
         }
         let swms = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
@@ -671,34 +683,58 @@ private extension Data {
 }
 
 enum WimEditor {
+    /// wimlib 1.14.4 的 `WIMLIB_ERR_UNSUPPORTED`：源 WIM 带 solid（ESD 固态压缩）资源时，
+    /// `wimlib_split` 拒绝拆分并返回这个码。
+    private static let errUnsupported: Int32 = 68
+
     /// 拆成 <4GiB 的分卷 WIM，DISM/Setup 用 install.swm + install2.swm 读取。
     /// 拆分前清掉旧 swm；失败时回滚半成品，避免下次重试被脏文件干扰。
+    /// 源镜像是 solid/ESD 固态压缩（如第三方精简 ISO 把 install.wim 重新压成 solid）时，
+    /// 先导出成标准 LZX 非 solid WIM，再拆分（转换临时文件用完即删）。
     static func split(_ wim: URL, into dir: URL, chunkBytes: Int) throws -> [URL] {
         let fm = FileManager.default
-        let oldSwm = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
-            .filter { $0.pathExtension.lowercased() == "swm" } ?? []
-        oldSwm.forEach { Self.removeQuiet($0) }
+        func cleanSwms() {
+            let swm = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
+                .filter { $0.pathExtension.lowercased() == "swm" } ?? []
+            swm.forEach { Self.removeQuiet($0) }
+        }
+        cleanSwms()
 
         guard wimlib_global_init(0) == 0 else {
             throw provisionErr("wimlib 初始化失败")
         }
         defer { wimlib_global_cleanup() }
 
-        var opened: OpaquePointer?
-        let openRC = wim.path.withCString { wimlib_open_wim($0, 0, &opened) }
-        guard openRC == 0, let w = opened else {
-            throw provisionErr("打开 install.wim 失败（错误码 \(openRC)）")
-        }
-        defer { wimlib_free(w) }
-
         let out = dir.appendingPathComponent("install.swm")
-        let rc = out.path.withCString { wimlib_split(w, $0, UInt64(chunkBytes), 0) }
-        guard rc == 0 else {
-            let partials = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
-                .filter { $0.pathExtension.lowercased() == "swm" } ?? []
-            partials.forEach { Self.removeQuiet($0) }
-            throw provisionErr("拆分 install 镜像失败（错误码 \(rc)）。若源镜像为 ESD 固态压缩，wimlib 可能无法拆分，请换用标准 install.wim 或在电脑端置备。")
+        var converted: URL?
+
+        do {
+            var rc = try splitOnce(wim, to: out, chunkBytes: chunkBytes)
+            if rc == Self.errUnsupported {
+                // solid WIM 不能直接 split：导出为普通 LZX WIM
+                cleanSwms()
+                let tmp = dir.appendingPathComponent("install.nonsolid.wim")
+                Self.removeQuiet(tmp)
+                try convertSolidToLZX(from: wim, to: tmp)
+                converted = tmp
+                // 源镜像是 solid 的，转换完先删掉释放空间（调用方之后还会再删一次，无副作用）
+                Self.removeQuiet(wim)
+                rc = try splitOnce(tmp, to: out, chunkBytes: chunkBytes)
+            }
+            guard rc == 0 else {
+                cleanSwms()
+                if let converted { Self.removeQuiet(converted) }
+                if rc == Self.errUnsupported {
+                    throw provisionErr("拆分 install 镜像失败（错误码 68 = WIMLIB_ERR_UNSUPPORTED）：已尝试把固态压缩（ESD/solid）镜像重压为标准 WIM 仍失败，请换用标准 install.wim 的 ISO 或在电脑端置备。")
+                }
+                throw provisionErr("拆分 install 镜像失败（错误码 \(rc)）。请换用标准 install.wim 的 ISO 或在电脑端置备。")
+            }
+        } catch {
+            cleanSwms()
+            if let converted { Self.removeQuiet(converted) }
+            throw error
         }
+        if let converted { Self.removeQuiet(converted) }
 
         let parts = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension.lowercased() == "swm" } ?? []
@@ -718,6 +754,48 @@ enum WimEditor {
                 return Int(n.dropFirst("install".count)) ?? 1
             }
             return idx(lhs) < idx(rhs)
+        }
+    }
+
+    /// 打开并拆一次；返回 wimlib 错误码（0 成功）。open 失败直接抛错。
+    private static func splitOnce(_ src: URL, to out: URL, chunkBytes: Int) throws -> Int32 {
+        var opened: OpaquePointer?
+        let openRC = src.path.withCString { wimlib_open_wim($0, 0, &opened) }
+        guard openRC == 0, let w = opened else {
+            let hint = openRC == Self.errUnsupported ? "（68 = WIMLIB_ERR_UNSUPPORTED）" : ""
+            throw provisionErr("打开 install.wim 失败（错误码 \(openRC)）\(hint)")
+        }
+        defer { wimlib_free(w) }
+        return out.path.withCString { wimlib_split(w, $0, UInt64(chunkBytes), 0) }
+    }
+
+    /// 把 solid（ESD 固态压缩）WIM 的全部镜像导出重压为标准 LZX 非 solid WIM。
+    /// wimlib 能读 solid 资源、但不能写 solid；写普通 WIM 时会解压源数据再按 LZX 压缩。
+    private static func convertSolidToLZX(from src: URL, to dst: URL) throws {
+        var srcWim: OpaquePointer?
+        let openRC = src.path.withCString { wimlib_open_wim($0, 0, &srcWim) }
+        guard openRC == 0, let sw = srcWim else {
+            throw provisionErr("打开固态压缩 install.wim 失败（错误码 \(openRC)）")
+        }
+        defer { wimlib_free(sw) }
+
+        var dstWim: OpaquePointer?
+        let createRC = wimlib_create_new_wim(WIMLIB_COMPRESSION_TYPE_LZX, &dstWim)
+        guard createRC == 0, let dw = dstWim else {
+            throw provisionErr("创建标准 install.wim 容器失败（错误码 \(createRC)）")
+        }
+        defer { wimlib_free(dw) }
+
+        let exportRC = wimlib_export_image(sw, WIMLIB_ALL_IMAGES, dw, nil, nil, WIMLIB_EXPORT_FLAG_BOOT)
+        guard exportRC == 0 else {
+            throw provisionErr("导出 install 镜像失败（错误码 \(exportRC)）")
+        }
+
+        let writeRC = dst.path.withCString {
+            wimlib_write(dw, $0, WIMLIB_ALL_IMAGES, 0, 0)
+        }
+        guard writeRC == 0 else {
+            throw provisionErr("写入标准 install.wim 失败（错误码 \(writeRC)）")
         }
     }
 
