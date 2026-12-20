@@ -560,6 +560,11 @@ struct DeviceSetupView: View {
                     .foregroundStyle(.white.opacity(0.52))
                     .fixedSize(horizontal: false, vertical: true)
 
+                Text("日志目录：文件 App → 我的 iPhone → Windows 11 → LOG（app.log / crash-*.txt）。遇到闪退或报错时把整个 LOG 文件夹发回即可定位。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(WinTheme.cyan.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+
                 HStack(spacing: 8) {
                     WinActionButton(
                         title: provisioner.running ? "装机进行中…" : "从 Windows ISO 安装",

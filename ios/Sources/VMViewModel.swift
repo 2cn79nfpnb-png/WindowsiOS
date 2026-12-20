@@ -100,6 +100,7 @@ final class VMViewModel: ObservableObject {
     private var oauthPollTimer: Timer? = nil
 
     init() {
+        WinLog.info("VM", "VMViewModel.init begin")
         let bridge = WinIOSBridge.shared
         bridge.installTrapGuard()
         bridge.onStateChanged = { [weak self] in
@@ -112,6 +113,7 @@ final class VMViewModel: ObservableObject {
         startJITPoller()
         setupReady = DeviceSetup.shared.isReady
         showSetup = !setupReady
+        WinLog.info("VM", "VMViewModel.init done setupReady=\(setupReady) showSetup=\(showSetup)")
         Task { @MainActor [weak self] in
             self?.onAppBecameActive()
         }
@@ -284,6 +286,7 @@ final class VMViewModel: ObservableObject {
     func onAppBecameActive() {
         let b = WinIOSBridge.shared
         setupReady = DeviceSetup.shared.isReady
+        WinLog.info("VM", "onAppBecameActive jitLive=\(b.isJITLive) dbg=\(b.isDebuggerAttached) ready=\(setupReady) autoJIT=\(didAutoRequestJIT)")
         if !b.isJITLive && b.isDebuggerAttached {
             _ = b.tryAcquireJIT(true)
         }
@@ -324,10 +327,13 @@ final class VMViewModel: ObservableObject {
     private func requestJITOnMain() {
         let store = WinJITStore.shared
         store.refresh()
+        WinLog.info("JIT", "requestJIT builtInAvailable=\(store.builtInAvailable) reason=\(store.unavailableReason ?? "nil") pairingBytes=\(store.pairingBytes)")
         if store.builtInAvailable && store.pairingReady && store.scriptBase64() != nil {
+            WinLog.info("JIT", "using built-in JIT engine")
             store.enableBuiltIn()
             return
         }
+        WinLog.info("JIT", "fallback to external stikdebug/stikjit url")
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         var urlStr = "stikdebug://enable-jit?bundle-id=\(bundleID)&pid=\(getpid())"
         if let scriptPath = Bundle.main.path(forResource: "henge-jit", ofType: "js"),

@@ -100,6 +100,7 @@ final class WinJITStore: ObservableObject {
         }
         busy = true
         lastError = nil
+        WinLog.info("JIT", "enableBuiltIn start pid=\(getpid()) pairingBytes=\(pd.count) scriptB64=\(b64.count)")
         statusText = "内置引擎：准备 DDI 并 attach 本进程…"
         let request = WinJITRequest.enable(targetPID: getpid(), pairingData: pd, scriptBase64: b64, rsdPort: nil)
         WinBuiltInJIT.send(request, started: { [weak self] in
@@ -109,10 +110,12 @@ final class WinJITStore: ObservableObject {
             self.busy = false
             switch result {
             case .success(let r):
+                WinLog.info("JIT", "enableBuiltIn result success=\(r.success) txm=\(String(describing: r.txmPresent)) msg=\(r.message)")
                 self.txmPresent = r.txmPresent
                 self.lastError = r.success ? nil : r.message
                 self.statusText = r.success ? "内置 JIT 已注入：\(r.message)" : "内置 JIT 失败：\(r.message)"
             case .failure(let e):
+                WinLog.info("JIT", "enableBuiltIn failure: \(e.localizedDescription)")
                 self.lastError = e.localizedDescription
                 self.statusText = "内置 JIT 失败：\(e.localizedDescription)"
             }
@@ -134,6 +137,7 @@ final class WinJITStore: ObservableObject {
         busy = true
         lastError = nil
         statusText = "正在检查 LocalDevVPN / 下载挂载 DDI…"
+        WinLog.info("JIT", "prepareDevice start pairingBytes=\(pd.count)")
         WinBuiltInJIT.send(.prepare(pairingData: pd, rsdPort: nil), started: { [weak self] in
             self?.statusText = "助手插件已启动：准备 DDI…"
         }) { [weak self] result in
@@ -141,10 +145,12 @@ final class WinJITStore: ObservableObject {
             self.busy = false
             switch result {
             case .success(let r):
+                WinLog.info("JIT", "prepareDevice result success=\(r.success) msg=\(r.message)")
                 self.txmPresent = r.txmPresent
                 self.lastError = r.success ? nil : r.message
                 self.statusText = r.success ? "DDI 就绪，可以启用 JIT" : "准备失败：\(r.message)"
             case .failure(let e):
+                WinLog.info("JIT", "prepareDevice failure: \(e.localizedDescription)")
                 self.lastError = e.localizedDescription
                 self.statusText = "准备失败：\(e.localizedDescription)"
             }

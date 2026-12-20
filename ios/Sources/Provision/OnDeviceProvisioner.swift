@@ -76,6 +76,7 @@ final class OnDeviceProvisioner: ObservableObject {
         }
         running = true
         defer { running = false }
+        WinLog.info("PROV", "provision start iso=\(isoURL.lastPathComponent) dir=\(dir.path)")
         errorText = nil
         note = nil
         // 重试时必须清掉上一轮残留的步骤状态与进度，否则失败标记会一直挂着
@@ -86,6 +87,7 @@ final class OnDeviceProvisioner: ObservableObject {
         do {
             try await runPipeline(isoURL: isoURL, dir: dir)
         } catch {
+            WinLog.info("PROV", "provision FAILED: \(error.localizedDescription)")
             Self.removeQuiet(dir.appendingPathComponent("installer.img"))
             Self.removeIntermediates(dir)
             errorText = error.localizedDescription
@@ -333,6 +335,13 @@ final class OnDeviceProvisioner: ObservableObject {
 
     private func mark(_ i: Int, _ s: ProvisionStep.State) {
         guard steps.indices.contains(i) else { return }
+        let title = steps[i].title
+        switch s {
+        case .running: WinLog.info("PROV", "step \(i + 1) running: \(title)")
+        case .done: WinLog.info("PROV", "step \(i + 1) done: \(title)")
+        case .failed(let msg): WinLog.info("PROV", "step \(i + 1) failed: \(title) — \(msg)")
+        case .pending: break
+        }
         steps[i].state = s
     }
 }

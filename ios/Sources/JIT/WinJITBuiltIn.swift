@@ -67,8 +67,10 @@ enum WinBuiltInJIT {
                   + "Reinstall the app and keep its app extensions if your sideloader asks, or use StikDebug.")
             return
         }
+        WinLog.info("JIT", "helper bundle id=\(identifier) op=\(request.operation.rawValue)")
         if NSClassFromString("NSExtension") == nil {
-            dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
+            let h = dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
+            WinLog.info("JIT", "dlopen ExtensionFoundation -> \(h == nil ? "nil" : "ok")")
         }
         guard let extensionClass = NSClassFromString("NSExtension") else {
             fail(3, "iOS did not provide the extension API the built-in JIT helper needs.")
@@ -79,10 +81,12 @@ enum WinBuiltInJIT {
         do {
             found = try factory.extension(withIdentifier: identifier)
         } catch {
+            WinLog.info("JIT", "extension(withIdentifier:) threw: \(error.localizedDescription)")
             fail(2, "The built-in JIT helper (\(identifier)) could not be found: \(error.localizedDescription) "
                   + "Reinstall the app.")
             return
         }
+        WinLog.info("JIT", "NSExtension instance acquired")
         guard let data = try? JSONEncoder().encode(request) else {
             fail(4, "The request for the built-in JIT helper could not be encoded.")
             return

@@ -108,6 +108,8 @@
 
 ## 6. 故障排查表
 
+> **日志目录**：`Documents/LOG`（「文件」App → 我的 iPhone → Windows 11 → LOG），包含 `app.log`（运行日志 + stdout/stderr + fatalError 文本）、`crash-*.txt`（信号崩溃：signal/si_addr/PC/LR/寄存器/backtrace/slide）、`exception-*.txt`（ObjC 异常）。遇到闪退或报错，把整个 LOG 文件夹发回即可定位。
+
 | 报错 / 现象 | 原因 | 处理 |
 |---|---|---|
 | `don't have permission to view it` | 文件选择器安全作用域被提前释放（旧版 bug，本版已修） | 确认装的是最新 IPA；重装后重新选 ISO |
