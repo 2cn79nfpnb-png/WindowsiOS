@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 // SPDX-License-Identifier: GPL-2.0-or-later
 // winlog.m — 轻量运行日志 + 崩溃报告（Documents/LOG 可见于「文件」App）
 //
