@@ -18,6 +18,9 @@ void winlog_log(const char *tag, const char *message);
 /* 返回 LOG 目录路径（初始化后有效）。 */
 const char *winlog_dir(void);
 
+/* 当前 App 的 phys_footprint（MiB），用于排查 OOM / jetsam。失败返回 -1。 */
+long winlog_footprint_mb(void);
+
 #ifdef __cplusplus
 }
 #endif

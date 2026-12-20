@@ -37,6 +37,21 @@ private func provisionErr(_ msg: String) -> NSError {
             userInfo: [NSLocalizedDescriptionKey: msg])
 }
 
+private let kProvisionStepTitles: [String] = [
+    "读取 ISO（空间预飞 + 扫描镜像）",
+    "识别 boot.wim / install.wim（含分卷 SWM）",
+    "拆 install 镜像为 <4GiB swm",
+    "建安装介质 disk1 + 空白系统盘 disk0",
+    "写入引导文件、boot.wim、install*.swm、应答文件",
+    "生成首启 vars.fd",
+]
+
+struct ProvisionOutcome {
+    let imageCount: UInt32
+    let note: String?
+    let stepStates: [ProvisionStep.State]
+}
+
 @MainActor
 final class OnDeviceProvisioner: ObservableObject {
 
@@ -48,14 +63,7 @@ final class OnDeviceProvisioner: ObservableObject {
     @Published var errorText: String?
     @Published var note: String?
 
-    static let plan: [ProvisionStep] = [
-        .init(title: "读取 ISO（空间预飞 + 扫描镜像）"),
-        .init(title: "识别 boot.wim / install.wim（含分卷 SWM）"),
-        .init(title: "拆 install 镜像为 <4GiB swm"),
-        .init(title: "建安装介质 disk1 + 空白系统盘 disk0"),
-        .init(title: "写入引导文件、boot.wim、install*.swm、应答文件"),
-        .init(title: "生成首启 vars.fd"),
-    ]
+    static let plan: [ProvisionStep] = kProvisionStepTitles.map { ProvisionStep(title: $0) }
 
     /// 空白系统盘逻辑容量（稀疏，未写块不占空间）。Win11 ARM64 落地约 18–24 GiB。
     static let targetDiskBytes: UInt64 = 64 << 30
@@ -69,14 +77,17 @@ final class OnDeviceProvisioner: ObservableObject {
         #endif
     }
 
+    /// 整条 ISO 流水线放在后台队列执行：solid→LZX 重压动辄数分钟，绝不能堵主线程
+    /// （主线程被长时间堵住会被 iOS watchdog 以 0x8badf00d 杀掉，表现就是「没反应然后闪退」）。
     func provision(isoURL: URL, into dir: URL) async {
         guard Self.isCompiledIn else {
             errorText = "本构建未包含 wimlib/libarchive，无法在手机上解析 ISO。请改用「导入已置备镜像」，或按 docs/PHONE_ONLY.md 编译带依赖的版本。"
             return
         }
+        guard !running else { return }
         running = true
         defer { running = false }
-        WinLog.info("PROV", "provision start iso=\(isoURL.lastPathComponent) dir=\(dir.path)")
+        WinLog.info("PROV", "provision start iso=\(isoURL.lastPathComponent) dir=\(dir.path) footprint=\(winlog_footprint_mb())MB")
         errorText = nil
         note = nil
         // 重试时必须清掉上一轮残留的步骤状态与进度，否则失败标记会一直挂着
@@ -84,24 +95,115 @@ final class OnDeviceProvisioner: ObservableObject {
         overallProgress = 0
 
         #if WINIOS_HAVE_WIMLIB
+        // UI 进度节流：后台线程每 ~150ms 或每 0.5% 才往主线程抛一次
+        final class ProgressThrottle: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lastValue: Double = -1
+            private var lastTime: UInt64 = 0
+            func accept(_ v: Double) -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                let now = DispatchTime.now().uptimeNanoseconds
+                if v >= 0.999 || v - lastValue >= 0.005 || now &- lastTime > 150_000_000 {
+                    lastValue = v
+                    lastTime = now
+                    return true
+                }
+                return false
+            }
+        }
+
         do {
-            try await runPipeline(isoURL: isoURL, dir: dir)
+            let outcome: ProvisionOutcome = try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let throttle = ProgressThrottle()
+                    do {
+                        let res = try ProvisionEngine.run(
+                            isoURL: isoURL,
+                            dir: dir,
+                            step: { idx, st in
+                                DispatchQueue.main.async {
+                                    MainActor.assumeIsolated { self.applyStep(idx, st) }
+                                }
+                            },
+                            progress: { p in
+                                guard throttle.accept(p) else { return }
+                                DispatchQueue.main.async {
+                                    MainActor.assumeIsolated { self.overallProgress = p }
+                                }
+                            }
+                        )
+                        cont.resume(returning: res)
+                    } catch {
+                        cont.resume(throwing: error)
+                    }
+                }
+            }
+            note = outcome.note
+            if outcome.stepStates.count == steps.count {
+                for i in steps.indices { steps[i].state = outcome.stepStates[i] }
+            }
+            overallProgress = 1.0
+            DeviceSetup.shared.refresh()
+            WinLog.info("PROV", "provision finished imageCount=\(outcome.imageCount) footprint=\(winlog_footprint_mb())MB")
         } catch {
-            WinLog.info("PROV", "provision FAILED: \(error.localizedDescription)")
+            WinLog.info("PROV", "provision FAILED: \(error.localizedDescription) footprint=\(winlog_footprint_mb())MB")
             Self.removeQuiet(dir.appendingPathComponent("installer.img"))
-            Self.removeIntermediates(dir)
+            ProvisionEngine.removeIntermediates(dir)
             errorText = error.localizedDescription
+            if let idx = steps.lastIndex(where: { if case .running = $0.state { return true } else { return false } }) {
+                WinLog.info("PROV", "step \(idx + 1) failed: \(steps[idx].title) — \(error.localizedDescription)")
+                steps[idx].state = .failed(error.localizedDescription)
+            }
         }
         #endif
     }
 
-    #if WINIOS_HAVE_WIMLIB
-    private func runPipeline(isoURL: URL, dir: URL) async throws {
+    private func applyStep(_ i: Int, _ st: ProvisionStep.State) {
+        guard steps.indices.contains(i) else { return }
+        steps[i].state = st
+    }
+
+    private static func removeQuiet(_ u: URL) {
+        try? FileManager.default.removeItem(at: u)
+    }
+}
+
+#if WINIOS_HAVE_WIMLIB
+/// 非隔离的后台执行引擎：不触碰 @Published / 主线程状态，只通过 step/progress 回调汇报。
+enum ProvisionEngine {
+
+    private static let efiCandidates = [
+        "efi/boot/bootaa64.efi",
+        "boot/bootaa64.efi",
+        "efi/microsoft/boot/bootaa64.efi",
+    ]
+
+    static func run(isoURL: URL, dir: URL,
+                    step: @escaping (Int, ProvisionStep.State) -> Void,
+                    progress: @escaping (Double) -> Void) throws -> ProvisionOutcome {
+        var stepStates = [ProvisionStep.State](repeating: .pending, count: kProvisionStepTitles.count)
+        func mark(_ i: Int, _ s: ProvisionStep.State) {
+            guard stepStates.indices.contains(i) else { return }
+            stepStates[i] = s
+            let title = kProvisionStepTitles[i]
+            switch s {
+            case .running: WinLog.info("PROV", "step \(i + 1) running: \(title) footprint=\(winlog_footprint_mb())MB")
+            case .done: WinLog.info("PROV", "step \(i + 1) done: \(title) footprint=\(winlog_footprint_mb())MB")
+            case .failed(let msg): WinLog.info("PROV", "step \(i + 1) failed: \(title) — \(msg) footprint=\(winlog_footprint_mb())MB")
+            case .pending: break
+            }
+            step(i, s)
+        }
+        /// 阶段内进度（例如 carve 子百分数）折算到总进度区间
+        func subProgress(_ base: Double, _ span: Double) -> (Double) -> Void {
+            { p in progress(base + p * span) }
+        }
+
         // 预飞：磁盘空间。安装介质 12 GiB，外加 install 镜像暂存与余量。
-        let free = Self.availableFreeBytes(dir)
+        let free = availableFreeBytes(dir)
         let need: UInt64 = (12 << 30) + (1 << 30)
         guard free >= need else {
-            throw provisionErr("磁盘空间不足：需要约 \(Self.mib(need)) MiB，本机剩余 \(Self.mib(free)) MiB。请先清理机器目录。")
+            throw provisionErr("磁盘空间不足：需要约 \(mib(need)) MiB，本机剩余 \(mib(free)) MiB。请先清理机器目录。")
         }
 
         // 1) 打开 ISO 并扫描其中所有 WIM/ESD 镜像
@@ -111,23 +213,23 @@ final class OnDeviceProvisioner: ObservableObject {
 
         // 2) 雕刻定位（按 MSWIM 头 + reshdr 资源表算字节跨度）
         mark(1, .running)
-        let carved = try iso.carveWims { p in self.overallProgress = p * 0.25 }
+        let carved = try iso.carveWims { p in progress(p * 0.25) }
         guard !carved.isEmpty else {
             throw provisionErr("ISO 内没扫到任何 WIM/ESD 镜像（MSWIM 头）。这通常不是标准 Windows 安装 ISO：第三方重打包、改成 ESD 之外的容器、或镜像被切碎时，手机侧无法解析，请改用已置备的磁盘镜像。")
         }
 
-        let (installWims, bootWim) = Self.classify(carved: carved)
+        let (installWims, bootWim) = classify(carved: carved)
         guard let installFirst = installWims.first else {
-            throw provisionErr("没找到 install 镜像。候选：\(Self.describe(carved))")
+            throw provisionErr("没找到 install 镜像。候选：\(describe(carved))")
         }
         guard installFirst.bytes >= 80 << 20 else {
-            throw provisionErr("最大镜像只有 \(Self.mib(installFirst.bytes)) MiB，不像 install.wim。候选：\(Self.describe(carved))")
+            throw provisionErr("最大镜像只有 \(mib(installFirst.bytes)) MiB，不像 install.wim。候选：\(describe(carved))")
         }
         guard let boot = bootWim else {
-            throw provisionErr("ISO 里没识别到 boot.wim（WinPE 引导镜像）。候选：\(Self.describe(carved))")
+            throw provisionErr("ISO 里没识别到 boot.wim（WinPE 引导镜像）。候选：\(describe(carved))")
         }
         if boot.bytes < 20 << 20 || boot.bytes > 2 << 30 {
-            throw provisionErr("boot.wim 候选大小异常（\(Self.mib(boot.bytes)) MiB）。候选：\(Self.describe(carved))")
+            throw provisionErr("boot.wim 候选大小异常（\(mib(boot.bytes)) MiB）。候选：\(describe(carved))")
         }
 
         // 按真实镜像大小复核峰值占用：
@@ -137,10 +239,11 @@ final class OnDeviceProvisioner: ObservableObject {
         let mediaPeak = (12 << 30) + installTotal + boot.bytes + (512 << 20)
         let convertPeak = installTotal * 2 + boot.bytes + (512 << 20)
         let peakNeed = max(mediaPeak, convertPeak)
-        let freeNow = Self.availableFreeBytes(dir)
+        let freeNow = availableFreeBytes(dir)
         guard freeNow >= peakNeed else {
-            throw provisionErr("磁盘空间不足：这条镜像在装机峰值需要约 \(Self.mib(peakNeed)) MiB（含 12 GiB 安装介质），本机剩余 \(Self.mib(freeNow)) MiB。请先清理机器目录。")
+            throw provisionErr("磁盘空间不足：这条镜像在装机峰值需要约 \(mib(peakNeed)) MiB（含 12 GiB 安装介质），本机剩余 \(mib(freeNow)) MiB。请先清理机器目录。")
         }
+        WinLog.info("PROV", "carved install=\(mib(installTotal))MiB boot=\(mib(boot.bytes))MiB free=\(mib(freeNow))MiB peakNeed=\(mib(peakNeed))MiB")
 
         // 3) 搬出文件：单文件 → install.wim；原 ISO 已是分卷 → 直接落成 install*.swm
         let bootDst = dir.appendingPathComponent("boot.wim")
@@ -148,35 +251,34 @@ final class OnDeviceProvisioner: ObservableObject {
         var swms: [URL] = []
 
         if installWims.count == 1 {
-            try iso.copy(installWims[0], to: installDst) { p in
-                self.overallProgress = 0.25 + p * 0.20
-            }
+            try iso.copy(installWims[0], to: installDst, progress: subProgress(0.25, 0.20))
         } else {
             for (i, w) in installWims.enumerated() {
                 let name = i == 0 ? "install.swm" : "install\(i + 1).swm"
                 let dst = dir.appendingPathComponent(name)
                 try iso.copy(w, to: dst) { p in
-                    self.overallProgress = 0.25 + (Double(i) + p) / Double(installWims.count) * 0.20
+                    progress(0.25 + (Double(i) + p) / Double(installWims.count) * 0.20)
                 }
                 swms.append(dst)
             }
         }
-        try iso.copy(boot, to: bootDst) { p in
-            self.overallProgress = 0.45 + p * 0.05
-        }
+        try iso.copy(boot, to: bootDst, progress: subProgress(0.45, 0.05))
         mark(1, .done)
 
         // 4) 单文件 install.wim → swm 分卷；已分卷的直接校验非空
         mark(2, .running)
         let imageCount = installFirst.imageCount
         if swms.isEmpty {
+            // 固态压缩转换阶段没有细粒度进度；先推到 0.50，并定期由 WinLog 心跳记录
+            progress(0.50)
             do {
-                swms = try WimEditor.split(installDst, into: dir, chunkBytes: 3 << 30)
+                swms = try WimEditor.split(installDst, into: dir, chunkBytes: 3 << 30,
+                                           progress: { p in progress(0.50 + p * 0.05) })
             } catch {
-                Self.removeQuiet(installDst)
+                removeQuiet(installDst)
                 throw error
             }
-            Self.removeQuiet(installDst)
+            removeQuiet(installDst)
         } else {
             for s in swms {
                 guard let attr = try? FileManager.default.attributesOfItem(atPath: s.path),
@@ -195,33 +297,32 @@ final class OnDeviceProvisioner: ObservableObject {
         // 6) 取 EFI 引导文件，多路径兜底；找不到时把 ISO 内可见条目带进错误信息
         let efiData: Data
         do {
-            efiData = try iso.data(candidates: Self.efiCandidates)
+            efiData = try iso.data(candidates: efiCandidates)
         } catch {
             let entries = (try? iso.listEntries()) ?? []
-            throw provisionErr("找不到 BOOTAA64.EFI。尝试路径：\(Self.efiCandidates.joined(separator: "、"))；ISO 可见条目（前 20）：\(entries.prefix(20).joined(separator: ", "))")
+            throw provisionErr("找不到 BOOTAA64.EFI。尝试路径：\(efiCandidates.joined(separator: "、"))；ISO 可见条目（前 20）：\(entries.prefix(20).joined(separator: ", "))")
         }
 
         // 7) 空白系统盘 disk0：Setup 把 Windows 分到这块盘；已存在则绝不覆盖。
         mark(3, .running)
         let targetDisk = dir.appendingPathComponent("windows11.img")
         if !FileManager.default.fileExists(atPath: targetDisk.path) {
-            try InstallerMedia.createBlank(at: targetDisk, totalBytes: Self.targetDiskBytes)
+            try InstallerMedia.createBlank(at: targetDisk, totalBytes: 64 << 30)
         }
         mark(3, .done)
 
         // 8) 建盘 + 塞引导文件、boot.wim、install*.swm、Autounattend.xml
         mark(4, .running)
         let media = dir.appendingPathComponent("installer.img")
-        try Self.buildMedia(at: media,
-                            bootEfi: efiData,
-                            bootWim: bootDst,
-                            swms: swms,
-                            unattend: unat,
-                            progress: { self.overallProgress = 0.55 + $0 * 0.40 })
+        try buildMedia(at: media,
+                       bootEfi: efiData,
+                       bootWim: bootDst,
+                       swms: swms,
+                       unattend: unat,
+                       progress: { p in progress(0.55 + p * 0.40) })
         mark(4, .done)
         // 中间产物（boot.wim / install*.swm / 应答文件）已打进 installer.img，删掉释放约 10GiB
-        Self.removeIntermediates(dir)
-        DeviceSetup.shared.refresh()
+        removeIntermediates(dir)
 
         // 9) NVRAM：只有随包带了模板才写，否则保留用户已导入的 vars.fd
         mark(5, .running)
@@ -234,17 +335,15 @@ final class OnDeviceProvisioner: ObservableObject {
         } else {
             mark(5, .failed("未内置 vars-template.fd，请先手动导入 vars.fd"))
         }
-        overallProgress = 1.0
+        progress(1.0)
 
-        if imageCount > 1 {
-            // 应答文件固定 INDEX=1；多镜像镜像时给用户留一句提示
-            note = "注意：install 镜像含 \(imageCount) 个版本，已按 INDEX=1 安装。"
-        }
+        let note: String? = imageCount > 1
+            ? "注意：install 镜像含 \(imageCount) 个版本，已按 INDEX=1 安装。"
+            : nil
+        return ProvisionOutcome(imageCount: imageCount, note: note, stepStates: stepStates)
     }
-    #endif
 
     /// 不依赖 wimlib 的那一半：把现成的引导文件与 WIM 塞进 GPT+FAT32 镜像。
-    /// 现在就可以单独调用/单测。
     static func buildMedia(at url: URL,
                            bootEfi: Data,
                            bootWim: URL,
@@ -279,17 +378,6 @@ final class OnDeviceProvisioner: ObservableObject {
         }
     }
 
-    // MARK: - 分类与诊断辅助
-
-    private static let efiCandidates = [
-        "efi/boot/bootaa64.efi",
-        "boot/bootaa64.efi",
-        "efi/microsoft/boot/bootaa64.efi",
-    ]
-
-    /// 把雕刻结果分成 install 镜像组与 boot.wim。
-    /// 原 ISO 已是分卷（totalParts > 1）时，整组按 partNumber 顺序作为 install 分卷；
-    /// 其余按大小排序：最大 = install，次大 = boot.wim。
     private static func classify(carved: [CarvedWim]) -> (install: [CarvedWim], boot: CarvedWim?) {
         let split = carved.filter { $0.totalParts > 1 }.sorted { $0.partNumber < $1.partNumber }
         let singles = carved.filter { $0.totalParts == 1 }.sorted { $0.bytes > $1.bytes }
@@ -317,13 +405,13 @@ final class OnDeviceProvisioner: ObservableObject {
         return UInt64(max(0, n))
     }
 
-    private static func removeQuiet(_ u: URL) {
+    static func removeQuiet(_ u: URL) {
         try? FileManager.default.removeItem(at: u)
     }
 
     /// 清理装机中间产物：已搬出/拆好的 WIM、SWM、应答文件、临时引导文件。
     /// 不碰 installer.img / windows11.img / code.fd / vars.fd。
-    private static func removeIntermediates(_ dir: URL) {
+    static func removeIntermediates(_ dir: URL) {
         let fm = FileManager.default
         for name in ["boot.wim", "install.wim", "install.nonsolid.wim", "Autounattend.xml", "BOOTAA64.EFI"] {
             removeQuiet(dir.appendingPathComponent(name))
@@ -332,19 +420,8 @@ final class OnDeviceProvisioner: ObservableObject {
             .filter { $0.pathExtension.lowercased() == "swm" } ?? []
         swms.forEach { removeQuiet($0) }
     }
-
-    private func mark(_ i: Int, _ s: ProvisionStep.State) {
-        guard steps.indices.contains(i) else { return }
-        let title = steps[i].title
-        switch s {
-        case .running: WinLog.info("PROV", "step \(i + 1) running: \(title)")
-        case .done: WinLog.info("PROV", "step \(i + 1) done: \(title)")
-        case .failed(let msg): WinLog.info("PROV", "step \(i + 1) failed: \(title) — \(msg)")
-        case .pending: break
-        }
-        steps[i].state = s
-    }
 }
+#endif
 
 enum ProvisionScripts {
     /// Windows Setup 的无人工应答文件。名字和位置有硬要求：
@@ -700,7 +777,8 @@ enum WimEditor {
     /// 拆分前清掉旧 swm；失败时回滚半成品，避免下次重试被脏文件干扰。
     /// 源镜像是 solid/ESD 固态压缩（如第三方精简 ISO 把 install.wim 重新压成 solid）时，
     /// 先导出成标准 LZX 非 solid WIM，再拆分（转换临时文件用完即删）。
-    static func split(_ wim: URL, into dir: URL, chunkBytes: Int) throws -> [URL] {
+    static func split(_ wim: URL, into dir: URL, chunkBytes: Int,
+                      progress: ((Double) -> Void)? = nil) throws -> [URL] {
         let fm = FileManager.default
         func cleanSwms() {
             let swm = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
@@ -719,16 +797,21 @@ enum WimEditor {
 
         do {
             var rc = try splitOnce(wim, to: out, chunkBytes: chunkBytes)
+            WinLog.info("WIM", "split attempt 1 rc=\(rc) footprint=\(winlog_footprint_mb())MB")
             if rc == Self.errUnsupported {
                 // solid WIM 不能直接 split：导出为普通 LZX WIM
                 cleanSwms()
+                WinLog.info("WIM", "solid/ESD WIM detected (rc=68): 开始把全部镜像导出重压为标准 LZX WIM（耗时较长，后台执行）")
                 let tmp = dir.appendingPathComponent("install.nonsolid.wim")
                 Self.removeQuiet(tmp)
                 try convertSolidToLZX(from: wim, to: tmp)
+                progress?(0.7)
                 converted = tmp
                 // 源镜像是 solid 的，转换完先删掉释放空间（调用方之后还会再删一次，无副作用）
                 Self.removeQuiet(wim)
+                WinLog.info("WIM", "converted WIM ready; splitting to swm; footprint=\(winlog_footprint_mb())MB")
                 rc = try splitOnce(tmp, to: out, chunkBytes: chunkBytes)
+                WinLog.info("WIM", "split attempt 2 rc=\(rc) footprint=\(winlog_footprint_mb())MB")
             }
             guard rc == 0 else {
                 cleanSwms()
@@ -738,6 +821,7 @@ enum WimEditor {
                 }
                 throw provisionErr("拆分 install 镜像失败（错误码 \(rc)）。请换用标准 install.wim 的 ISO 或在电脑端置备。")
             }
+            progress?(1.0)
         } catch {
             cleanSwms()
             if let converted { Self.removeQuiet(converted) }
@@ -781,12 +865,22 @@ enum WimEditor {
     /// 把 solid（ESD 固态压缩）WIM 的全部镜像导出重压为标准 LZX 非 solid WIM。
     /// wimlib 能读 solid 资源、但不能写 solid；写普通 WIM 时会解压源数据再按 LZX 压缩。
     private static func convertSolidToLZX(from src: URL, to dst: URL) throws {
+        // 心跳：重压期间每 10 秒往 app.log 写一行，便于判断是卡住还是被系统杀
+        let hb = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        hb.schedule(deadline: .now() + 10, repeating: 10)
+        hb.setEventHandler {
+            WinLog.info("WIM", "converting solid->LZX ... footprint=\(winlog_footprint_mb())MB")
+        }
+        hb.resume()
+        defer { hb.cancel() }
+
         var srcWim: OpaquePointer?
         let openRC = src.path.withCString { wimlib_open_wim($0, 0, &srcWim) }
         guard openRC == 0, let sw = srcWim else {
             throw provisionErr("打开固态压缩 install.wim 失败（错误码 \(openRC)）")
         }
         defer { wimlib_free(sw) }
+        WinLog.info("WIM", "solid open ok footprint=\(winlog_footprint_mb())MB")
 
         var dstWim: OpaquePointer?
         let createRC = wimlib_create_new_wim(WIMLIB_COMPRESSION_TYPE_LZX, &dstWim)
@@ -799,10 +893,12 @@ enum WimEditor {
         guard exportRC == 0 else {
             throw provisionErr("导出 install 镜像失败（错误码 \(exportRC)）")
         }
+        WinLog.info("WIM", "export ok, writing LZX WIM... footprint=\(winlog_footprint_mb())MB")
 
         let writeRC = dst.path.withCString {
             wimlib_write(dw, $0, WIMLIB_ALL_IMAGES, 0, 0)
         }
+        WinLog.info("WIM", "write rc=\(writeRC) footprint=\(winlog_footprint_mb())MB")
         guard writeRC == 0 else {
             throw provisionErr("写入标准 install.wim 失败（错误码 \(writeRC)）")
         }

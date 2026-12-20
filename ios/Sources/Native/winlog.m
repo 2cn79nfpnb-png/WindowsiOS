@@ -23,6 +23,7 @@
 #include <execinfo.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <ucontext.h>
 #include "winlog.h"
 
@@ -63,6 +64,14 @@ void winlog_log(const char *tag, const char *message) {
 
 const char *winlog_dir(void) {
     return g_dir;
+}
+
+long winlog_footprint_mb(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+    if (kr != KERN_SUCCESS) return -1;
+    return (long)(info.phys_footprint / (1024 * 1024));
 }
 
 /* ---------- 信号处理器里的极简格式化工具（不分配内存、不调用 stdio） ---------- */
