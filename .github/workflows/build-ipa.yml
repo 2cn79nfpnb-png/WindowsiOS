@@ -39,19 +39,35 @@ jobs:
       - name: Build libwinvm.a
         run: make ios-lib -j"$(sysctl -n hw.ncpu)"
 
-      - name: Fetch StikJIT.xcframework (built-in JIT engine)
+      - name: Build StikJIT.xcframework (built-in JIT engine)
         run: |
           set -e
-          mkdir -p ios/deps
-          if [ ! -s ios/deps/StikJIT.xcframework/ios-arm64/StikJIT.framework/StikJIT ]; then
-            # 1.6.0 是用 Swift 6.1.2 (Xcode 16.4，即 macos-15 runner 的默认工具链) 构建的最后一个版本；
-            # 1.7.0 起接口由 Swift 6.4 / Xcode 27 生成，老工具链无法 import。
-            curl -fL --retry 3 -o /tmp/StikJIT.xcframework.zip \
-              https://github.com/StikDebug/StikJIT/releases/download/1.6.0/StikJIT.xcframework.zip
-            rm -rf ios/deps/StikJIT.xcframework
-            unzip -q -o /tmp/StikJIT.xcframework.zip -d ios/deps
+          DST="$PWD/ios/deps/StikJIT.xcframework"
+          if [ -s "$DST/ios-arm64/StikJIT.framework/Modules/StikJIT.swiftmodule/arm64-apple-ios.swiftmodule" ]; then
+            echo "cached StikJIT.xcframework present"; exit 0
           fi
-          ls ios/deps/StikJIT.xcframework/ios-arm64/StikJIT.framework
+          # 为什么不用 release zip：1.6.0 的官方包只剩文本 swiftinterface，Swift 6.1.2 解析它时
+          # 会因「模块名 StikJIT 与内部 enum StikJIT 同名」报 'DDIPaths' is not a member type。
+          # 这里用同一条 16.4 工具链从 1.6.0 源码现编（不 archive、不做库演进），拿到二进制
+          # swiftmodule；1.7.0 起接口由 Swift 6.4 生成，macos-15 的 Xcode 无法 import。
+          rm -rf /tmp/StikJIT-src /tmp/StikJIT-dd "$DST"
+          git clone --depth 1 --branch 1.6.0 https://github.com/StikDebug/StikJIT.git /tmp/StikJIT-src
+          ( cd /tmp/StikJIT-src && xcodegen generate )
+          xcodebuild build \
+            -project /tmp/StikJIT-src/StikJIT.xcodeproj \
+            -scheme StikJIT \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath /tmp/StikJIT-dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            BUILD_LIBRARY_FOR_DISTRIBUTION=NO \
+            build
+          FRAMEWORK=$(find /tmp/StikJIT-dd/Build/Products -maxdepth 2 -name "StikJIT.framework" -type d | head -1)
+          test -n "$FRAMEWORK"
+          mkdir -p ios/deps
+          xcodebuild -create-xcframework -framework "$FRAMEWORK" -output "$DST"
+          ls -la "$DST/ios-arm64/StikJIT.framework" "$DST/ios-arm64/StikJIT.framework/Modules/StikJIT.swiftmodule"
 
       - name: Generate Xcode project
         working-directory: ios
