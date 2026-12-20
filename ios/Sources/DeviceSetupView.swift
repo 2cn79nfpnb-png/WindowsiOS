@@ -19,7 +19,9 @@ struct DeviceSetupView: View {
     @State private var linkText = ""
     @State private var showFilesHelp = false
     @State private var pickingISO = false
+    @State private var pickingPairing = false
     @ObservedObject private var provisioner = OnDeviceProvisioner.shared
+    @ObservedObject private var jitStore = WinJITStore.shared
 
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -88,6 +90,14 @@ struct DeviceSetupView: View {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 await provisioner.provision(isoURL: url, into: setup.machineDir)
             }
+        }
+        .fileImporter(
+            isPresented: $pickingPairing,
+            allowedContentTypes: [.data],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            Task { @MainActor in _ = jitStore.importPairing(from: url) }
         }
         .fileImporter(
             isPresented: Binding(get: { importing != nil },
@@ -334,7 +344,32 @@ struct DeviceSetupView: View {
                         }
                     }
                 }
-                Text("点「启用」会拉起 StikDebug / StikJIT，由它把本进程标成被调试状态并下发 henge-jit.js。没有安装这类工具时，本步无法绕过——iOS 不允许普通 App 自己生成可执行代码。")
+                HStack(spacing: 8) {
+                    WinStatusPill(
+                        text: jitStore.builtInAvailable
+                            ? (jitStore.pairingReady ? "内置引擎 · 配对就绪" : "内置引擎 · 待导入配对文件")
+                            : "内置引擎不可用",
+                        tint: jitStore.builtInAvailable ? (jitStore.pairingReady ? WinTheme.ok : WinTheme.warn) : WinTheme.iceDim
+                    )
+                    Spacer(minLength: 6)
+                    if jitStore.builtInAvailable {
+                        WinActionButton(title: "导入配对文件", icon: "doc.badge.arrow.up", kind: .ghost) {
+                            pickingPairing = true
+                        }
+                        .disabled(jitStore.busy)
+                        WinActionButton(title: "重置 DDI", icon: "arrow.counterclockwise", kind: .ghost) {
+                            jitStore.resetDDI()
+                        }
+                        .disabled(jitStore.busy)
+                    }
+                }
+                if !jitStore.statusText.isEmpty {
+                    Text(jitStore.statusText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle((jitStore.lastError == nil ? WinTheme.cyan : WinTheme.danger).opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("点「启用 JIT」优先走内置 StikJIT 引擎：App 自带的助手插件（PlugIns/WinJITHelper.appex）读取「文件」→ 本 App → StikJIT/pairingFile.plist 的配对文件，准备 DDI 后 attach 本进程并下发 henge-jit.js。没导入配对文件或系统低于 iOS 17.4 时自动回落到外部 StikDebug / StikJIT。内置引擎需要 LocalDevVPN 在线与开发者模式。")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.5))
                     .fixedSize(horizontal: false, vertical: true)

@@ -12,7 +12,7 @@
 | 设备 | iPhone / iPad，iOS 14 起 | 直板机走 slab 全屏布局；折叠机走 Duo 布局 |
 | 签名 | TrollStore（首选）/ Esign / SignTools | 免费 Apple ID 自签证书 7 天过期，最多 3 个 App ID |
 | 开发者模式 | 设置 → 隐私与安全性 → 开发者模式，重启 | 不开装不上调试态 App |
-| JIT 工具 | StikDebug / StikJIT 一类，完成一次配对 | 没有调试器 attach，VM 不会启动（只停在 Waiting for debugger） |
+| JIT 工具 | **内置** StikJIT 引擎（App 自带 `PlugIns/WinJITHelper.appex`，只需一次性导入配对文件并连上 LocalDevVPN）；或外部 StikDebug / StikJIT | 没有调试器 attach，VM 不会启动（只停在 Waiting for debugger） |
 | 磁盘空间 | ≥ 20 GB 空闲 | 安装介质 12 GiB + install 镜像暂存 + 余量；空间不足会在开跑前拦截 |
 | 内存档位 | 6GB 封顶 2.5GB 客户机；8GB 封顶 3.5GB；12GB 可到 4.5GB | 低于 3GB 客户机时 vCPU 自动降到 2 |
 
@@ -23,7 +23,8 @@
 1. 从 Actions 页下载产物 `WindowsiOS-unsigned.ipa`（手机浏览器可直接下载，得到 zip 后用「文件」App 解开）。
 2. 用 TrollStore / Esign / SignTools 安装。
 3. 打开系统「开发者模式」并重启。
-4. 装好 JIT 工具并完成配对；App 首次启动会自动拉起一次 JIT attach。
+4. （推荐）用内置 JIT 引擎：把配对文件（`pairingFile.plist`，可用电脑侧 AFC / `idevice_pair` 生成，或直接拖进 `文件` → 我的 iPhone → Windows 11 → StikJIT/pairingFile.plist）放进 App，连上 LocalDevVPN；然后在装机向导第 1 步点「启用 JIT」。App 会拉起自带助手插件 `WinJITHelper.appex` 自动准备 DDI、attach 本进程并执行 `henge-jit.js`，不需要再装外部 JIT 工具。没导入配对文件或系统低于 iOS 17.4 时自动回落到外部 StikDebug / StikJIT。首次启动也会自动拉起一次 JIT attach。
+   - 内置引擎前置条件：iOS 17.4+、安装包保留 `get-task-allow`（本仓库构建默认带）、开发者模式已开、配对文件有效、LocalDevVPN 已连接。
 
 ## 2. 两条装机路线
 
@@ -117,7 +118,7 @@
 | 「找不到 BOOTAA64.EFI」 | 引导文件路径与三条候选都不符；错误信息会附 ISO 内条目清单 | 把条目清单发回补路径；确认是 ARM64 UEFI 镜像（不是 x64） |
 | 「磁盘空间不足」 | 剩余空间 < 12 GiB 介质 + 余量 | 清理机器目录 / 其他 App 缓存后重试 |
 | 分卷为空 / 拆分不完整 | 拆分中途失败，半成品已自动回滚 | 检查 ISO 完整性后重试；仍失败走路线 A |
-| 卡在 Waiting for debugger | JIT 工具未 attach / 配对失效 | 打开 JIT 工具重新 attach；确认开发者模式已开 |
+| 卡在 Waiting for debugger | JIT 引擎未 attach / 配对失效 / 未连 LocalDevVPN | 内置引擎：在向导第 1 步确认「内置引擎 · 配对就绪」，点「启用 JIT」后看下方状态行里的实际报错（DDI 下载、配对文件、端口不可达）；反复失败可点「重置 DDI」或重启设备。外部工具：打开 StikDebug 重新 attach；确认开发者模式已开 |
 | WinPE 起来后没自动分区 | 应答文件未被读取 / 镜像索引不符 | 确认介质根目录有 `Autounattend.xml`；多镜像时 INDEX=1 是否对应正确版本 |
 | 安装器报 TPM2.0 / SecureBoot / 内存不符合要求 | TPM 桩是实验性最小应答，非真实 TPM；SecureBoot 未实现 | 打开 `experimentalTpm`（`HV_TPM=1`）后重试；仍被拒就换已绕过校验的精简版镜像，或电脑端置备后走路线 A |
 | 装完重启又回到 WinPE | 探针未判为「已装好」（通常意味着 bcdboot 没写进 ESP，主盘引导确实缺失），于是仍挂介质引导 | 看状态栏是否出现 `from system disk ... installer detached`；没有则说明系统盘不是可直启状态：重跑一次 WinPE 安装，或关机后手动移除 `installer.img` 排查主盘 |

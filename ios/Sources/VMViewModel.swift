@@ -310,8 +310,26 @@ final class VMViewModel: ObservableObject {
     }
 
     func requestStikDebugJIT() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.requestJITOnMain() }
+        } else {
+            DispatchQueue.main.async { self.requestJITOnMain() }
+        }
+    }
+
+    /// 优先走内置 StikJIT 引擎（App 自带插件进程 + 配对文件 + henge-jit.js）；
+    /// 内置引擎不可用（低于 iOS 17.4 / LiveContainer）或还没导入配对文件时，回落到外部
+    /// StikDebug / StikJIT 的 URL 唤起。
+    @MainActor
+    private func requestJITOnMain() {
+        let store = WinJITStore.shared
+        store.refresh()
+        if store.builtInAvailable && store.pairingReady && store.scriptBase64() != nil {
+            store.enableBuiltIn()
+            return
+        }
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        var urlStr = "stikjit://enable-jit?bundle-id=\(bundleID)&pid=\(getpid())"
+        var urlStr = "stikdebug://enable-jit?bundle-id=\(bundleID)&pid=\(getpid())"
         if let scriptPath = Bundle.main.path(forResource: "henge-jit", ofType: "js"),
            let script = try? String(contentsOfFile: scriptPath, encoding: .utf8),
            let data = script.data(using: .utf8) {
@@ -324,7 +342,10 @@ final class VMViewModel: ObservableObject {
             }
         }
         if let url = URL(string: urlStr) {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            UIApplication.shared.open(url, options: [:]) { ok in
+                guard !ok, let legacy = URL(string: urlStr.replacingOccurrences(of: "stikdebug://", with: "stikjit://")) else { return }
+                UIApplication.shared.open(legacy, options: [:], completionHandler: nil)
+            }
         }
     }
 }

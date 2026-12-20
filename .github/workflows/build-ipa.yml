@@ -39,6 +39,20 @@ jobs:
       - name: Build libwinvm.a
         run: make ios-lib -j"$(sysctl -n hw.ncpu)"
 
+      - name: Fetch StikJIT.xcframework (built-in JIT engine)
+        run: |
+          set -e
+          mkdir -p ios/deps
+          if [ ! -s ios/deps/StikJIT.xcframework/ios-arm64/StikJIT.framework/StikJIT ]; then
+            # 1.6.0 是用 Swift 6.1.2 (Xcode 16.4，即 macos-15 runner 的默认工具链) 构建的最后一个版本；
+            # 1.7.0 起接口由 Swift 6.4 / Xcode 27 生成，老工具链无法 import。
+            curl -fL --retry 3 -o /tmp/StikJIT.xcframework.zip \
+              https://github.com/StikDebug/StikJIT/releases/download/1.6.0/StikJIT.xcframework.zip
+            rm -rf ios/deps/StikJIT.xcframework
+            unzip -q -o /tmp/StikJIT.xcframework.zip -d ios/deps
+          fi
+          ls ios/deps/StikJIT.xcframework/ios-arm64/StikJIT.framework
+
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
@@ -62,6 +76,11 @@ jobs:
         run: |
           APP=$(find ios/build -name "WindowsiOS.app" -maxdepth 5 | head -1)
           test -n "$APP"
+          # 内置 JIT 引擎必须在包里：插件进程 + StikJIT 框架
+          test -x "$APP/PlugIns/WinJITHelper.appex/WinJITHelper"
+          test -f "$APP/Frameworks/StikJIT.framework/StikJIT"
+          test -f "$APP/Frameworks/StikJIT.framework/Info.plist"
+          ls -la "$APP/PlugIns" "$APP/Frameworks"
           rm -rf Payload WindowsiOS-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/

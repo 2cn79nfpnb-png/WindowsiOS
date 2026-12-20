@@ -355,7 +355,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     if (!self.isJITLive) {
         [self tryAcquireJIT:YES];
         if (!self.isJITLive) {
-            _vmStatus = @"Waiting for TXM JIT (attach StikDebug or launch_on_duo.sh)";
+            _vmStatus = @"Waiting for TXM JIT (enable built-in JIT engine or attach StikDebug)";
             dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
             [self notifyChanged];
             return;

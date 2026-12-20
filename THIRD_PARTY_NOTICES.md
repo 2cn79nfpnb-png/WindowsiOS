@@ -198,3 +198,13 @@ The following proprietary operating system and application packages are **never*
 
 - **Microsoft Windows 11 24H2 ARM64** (`Build 26100`) — Property of Microsoft Corporation, governed by the Microsoft Software License Terms. Users supply their own official Microsoft retail ARM64 ESD/ISO (`work/downloads/Win11_24H2_ARM64_en-us.esd`).
 - **Google Antigravity (`2.31.0` Windows ARM64)** — Property of Google LLC, governed by its respective terms of service.
+
+---
+
+## 9. `StikJIT` — Built-in JIT Engine (`MPL-2.0`)
+
+- **Repository:** <https://github.com/StikDebug/StikJIT> (release `1.6.0` XCFramework, fetched by CI at build time; not committed)
+- **License:** Mozilla Public License 2.0 (`MPL-2.0`) — full text at `ios/Sources/Resources/legal/LICENSE-StikJIT-MPL-2.0.txt`
+- **Bundled third-party code inside the framework:** `idevice` FFI (Rust) under MIT, see the StikJIT repository.
+
+The unmodified `StikJIT.xcframework` is embedded in `Frameworks/` and linked only by the `WinJITHelper.appex` helper process, which prepares the Developer Disk Image, attaches the debugger to the host app over the device's Remote Pairing tunnel and runs `henge-jit.js`. The helper-extension integration pattern (XPC-style `.appex` with `NSExtension` private API, Bonjour RSD port resolution) is adapted from `Leviidev/Henge` (GPL-2.0-or-later).

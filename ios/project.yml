@@ -26,6 +26,8 @@ targets:
           - "Resources/**"
       - path: Sources/Resources
         buildPhase: resources
+      # 主机 App 与内置 JIT 助手插件共用的消息定义
+      - path: JITHelper/WinJITMessages.swift
     info:
       path: Sources/Info.plist
       properties:
@@ -38,6 +40,12 @@ targets:
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
         NSMicrophoneUsageDescription: "Windows 11 and Antigravity use your iPhone Duo microphone for live voice input and audio capture."
+        NSLocalNetworkUsageDescription: "Windows 11's built-in JIT engine looks up this device's Remote Pairing service to enable JIT for itself."
+        NSBonjourServices:
+          - _remotepairing._tcp
+        LSApplicationQueriesSchemes:
+          - stikdebug
+          - stikjit
         UIBackgroundModes:
           - audio
         UISupportedInterfaceOrientations:
@@ -90,6 +98,8 @@ targets:
           - -lwim
           - -lz
     dependencies:
+      # 内置 StikJIT 的调试器进程：嵌进 PlugIns/WinJITHelper.appex
+      - target: WinJITHelper
       - sdk: AVFoundation.framework
       - sdk: SafariServices.framework
       - sdk: Metal.framework
@@ -98,3 +108,63 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: ImageIO.framework
       - sdk: UniformTypeIdentifiers.framework
+    postBuildScripts:
+      - name: Embed StikJIT
+        # 助手链接 StikJIT.xcframework；框架运行时装进 App 的 Frameworks 目录。
+        # 发布包里没有 Info.plist，这里补一份最小的（installd 不接受没有 Info.plist 的框架）。
+        script: |
+          set -e
+          SRC="$SRCROOT/deps/StikJIT.xcframework/ios-arm64/StikJIT.framework"
+          DST="$TARGET_BUILD_DIR/${FRAMEWORKS_FOLDER_PATH:-$UNLOCALIZED_RESOURCES_FOLDER_PATH/Frameworks}/StikJIT.framework"
+          if [ ! -d "$SRC" ]; then echo "error: missing $SRC (run the Fetch StikJIT step)"; exit 1; fi
+          rm -rf "$DST"
+          mkdir -p "$(dirname "$DST")"
+          ditto "$SRC" "$DST"
+          rm -rf "$DST/Headers" "$DST/Modules"
+          PLIST="$DST/Info.plist"
+          if [ ! -f "$PLIST" ]; then
+            plutil -create xml1 "$PLIST"
+            plutil -insert CFBundleIdentifier -string "$PRODUCT_BUNDLE_IDENTIFIER.StikJIT" "$PLIST"
+            plutil -insert CFBundleExecutable -string StikJIT "$PLIST"
+            plutil -insert CFBundleName -string StikJIT "$PLIST"
+            plutil -insert CFBundlePackageType -string FMWK "$PLIST"
+            plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$PLIST"
+            plutil -insert CFBundleShortVersionString -string 1.6.0 "$PLIST"
+            plutil -insert CFBundleVersion -string 1.6.0 "$PLIST"
+            plutil -insert MinimumOSVersion -string 17.4 "$PLIST"
+            plutil -insert CFBundleSupportedPlatforms -array "$PLIST"
+            plutil -insert CFBundleSupportedPlatforms.0 -string iPhoneOS "$PLIST"
+          fi
+          if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+            codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST"
+          fi
+        basedOnDependencyAnalysis: false
+
+  # 内置 JIT 引擎的「调试器那一半」：进程不能同步调试自己，所以 StikJIT 跑在这个独立插件
+  # 进程里，attach 回主 App（需要 get-task-allow）。参照 Husk / Henge 的 Built-in StikJIT。
+  WinJITHelper:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: JITHelper
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.ammaar.windowsios.JITHelper
+        PRODUCT_NAME: WinJITHelper
+        INFOPLIST_FILE: JITHelper/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.4"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      # StikJIT 1.6.0（MPL-2.0，含 MIT 许可的 idevice FFI），由主 App 的 Embed StikJIT 脚本嵌进 Frameworks
+      - framework: deps/StikJIT.xcframework
+        embed: false
