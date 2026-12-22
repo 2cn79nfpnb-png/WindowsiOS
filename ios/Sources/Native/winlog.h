@@ -21,6 +21,10 @@ const char *winlog_dir(void);
 /* 当前 App 的 phys_footprint（MiB），用于排查 OOM / jetsam。失败返回 -1。 */
 long winlog_footprint_mb(void);
 
+/* 当前 App 距离 jetsam 上限还剩多少可用内存（MiB）；iOS 13+ 的 os_proc_available_memory()。
+ * 不可用或为 0 时返回 -1。 */
+long winlog_available_mb(void);
+
 #ifdef __cplusplus
 }
 #endif

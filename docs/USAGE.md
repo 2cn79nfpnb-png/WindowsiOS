@@ -140,4 +140,12 @@ Machines/Win11/
 └── Autounattend.xml     # 无人值守应答（已打进介质）
 ```
 
-> 临时件（`boot.wim`、`install*.swm`、`install.wim`）在流水线成功后会被清理；失败时会回滚半成品，重试前无需手动删。
+> 临时件（`boot.wim`、`install*.swm`、`install.wim`、`installer.img`）在流水线成功后会被清理；失败或被系统中断后，下次开始装机也会先自动清理残留，重试前无需手动删。
+
+### 装机日志怎么读（`LOG/app.log`）
+
+- `[PROV]`：流水线步骤（`step N running/done/failed`、`carved …`、拷贝开始/结束）。
+- `[IO]`：WIM 搬运进度，每 128 MiB 一行，含 `footprint=…MB avail=…MB`（`avail` 是距 jetsam 上限的剩余可用内存）；拷贝完会打 `verified …`。
+- `[HB]`：每 5 秒一条心跳：`progress=…% stage=… mainLag=…ms footprint=…MB avail=…MB`。如果进程被系统静默杀掉且没有 `crash-*.txt`，最后一条 `[HB]` 就是死前内存水位与主线程是否卡住的证据。
+- `[WIM]`：拆分 / solid→LZX 重压阶段日志，转换期间每 10 秒一条心跳。
+- 装机期间 App 会自动禁止锁屏并申请后台任务断言，但仍建议尽量停留在 App 内不要手动上滑杀掉。

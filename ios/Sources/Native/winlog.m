@@ -24,6 +24,9 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#if __has_include(<os/proc.h>)
+#include <os/proc.h>
+#endif
 #include <ucontext.h>
 #include "winlog.h"
 
@@ -72,6 +75,16 @@ long winlog_footprint_mb(void) {
     kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
     if (kr != KERN_SUCCESS) return -1;
     return (long)(info.phys_footprint / (1024 * 1024));
+}
+
+long winlog_available_mb(void) {
+#if __has_include(<os/proc.h>)
+    size_t avail = os_proc_available_memory();
+    if (avail == 0) return -1;
+    return (long)(avail / (1024 * 1024));
+#else
+    return -1;
+#endif
 }
 
 /* ---------- 信号处理器里的极简格式化工具（不分配内存、不调用 stdio） ---------- */

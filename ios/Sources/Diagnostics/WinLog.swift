@@ -36,6 +36,13 @@ enum WinLog {
         }
     }
 
+    static var availableMB: Int { Int(winlog_available_mb()) }
+
+    /// 一行紧凑的内存摘要：footprint 与距 jetsam 上限的剩余可用内存。
+    static var memorySummary: String {
+        "footprint=\(winlog_footprint_mb())MB avail=\(winlog_available_mb())MB"
+    }
+
     static func info(_ tag: String, _ message: String) {
         tag.withCString { t in
             message.withCString { m in

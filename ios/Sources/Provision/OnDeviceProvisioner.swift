@@ -16,6 +16,9 @@
 
 import Foundation
 import Darwin
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct ProvisionStep {
     let title: String
@@ -88,7 +91,19 @@ final class OnDeviceProvisioner: ObservableObject {
         guard !running else { return }
         running = true
         defer { running = false }
-        WinLog.info("PROV", "provision start iso=\(isoURL.lastPathComponent) dir=\(dir.path) footprint=\(winlog_footprint_mb())MB")
+        #if canImport(UIKit)
+        // 装机期间（尤其 solid→LZX 重压可能数分钟）禁止自动锁屏，并申请后台任务断言，
+        // 避免用户切到「文件」App 看日志或熄屏时进程被挂起/回收。
+        UIApplication.shared.isIdleTimerDisabled = true
+        let bgTask = UIApplication.shared.beginBackgroundTask(withName: "ProvisionWindows") {
+            WinLog.info("PROV", "background task expiring \(WinLog.memorySummary)")
+        }
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+        }
+        #endif
+        WinLog.info("PROV", "provision start iso=\(isoURL.lastPathComponent) dir=\(dir.path) \(WinLog.memorySummary)")
         errorText = nil
         note = nil
         // 重试时必须清掉上一轮残留的步骤状态与进度，否则失败标记会一直挂着
@@ -113,6 +128,35 @@ final class OnDeviceProvisioner: ObservableObject {
             }
         }
 
+        // 5 秒心跳：记录进度、主线程延迟与剩余可用内存。
+        // 若进程被系统静默杀掉（无 crash 文件），最后一条 HB 能说明死前内存是否告急、主线程是否卡死。
+        final class Heartbeat: @unchecked Sendable {
+            private let lock = NSLock()
+            private var progressValue: Double = 0
+            private var stageText = "init"
+            private var mainPingAt: UInt64 = DispatchTime.now().uptimeNanoseconds
+            func noteProgress(_ p: Double) { lock.lock(); progressValue = p; lock.unlock() }
+            func noteStage(_ s: String) { lock.lock(); stageText = s; lock.unlock() }
+            func noteMainPing() { lock.lock(); mainPingAt = DispatchTime.now().uptimeNanoseconds; lock.unlock() }
+            func snapshot() -> (Double, String, UInt64) {
+                lock.lock(); defer { lock.unlock() }
+                return (progressValue, stageText, mainPingAt)
+            }
+        }
+        let heartbeat = Heartbeat()
+        let hbTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        hbTimer.schedule(deadline: .now() + 5, repeating: 5)
+        hbTimer.setEventHandler {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { heartbeat.noteMainPing() }
+            }
+            let (p, stage, ping) = heartbeat.snapshot()
+            let lagMs = (DispatchTime.now().uptimeNanoseconds &- ping) / 1_000_000
+            WinLog.info("HB", "progress=\(Int((p * 100).rounded()))% stage=\(stage) mainLag=\(lagMs)ms \(WinLog.memorySummary)")
+        }
+        hbTimer.resume()
+        defer { hbTimer.cancel() }
+
         do {
             let outcome: ProvisionOutcome = try await withCheckedThrowingContinuation { cont in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -122,14 +166,22 @@ final class OnDeviceProvisioner: ObservableObject {
                             isoURL: isoURL,
                             dir: dir,
                             step: { idx, st in
+                                heartbeat.noteStage("step\(idx + 1):\(st)")
                                 DispatchQueue.main.async {
-                                    MainActor.assumeIsolated { self.applyStep(idx, st) }
+                                    MainActor.assumeIsolated {
+                                        heartbeat.noteMainPing()
+                                        self.applyStep(idx, st)
+                                    }
                                 }
                             },
                             progress: { p in
+                                heartbeat.noteProgress(p)
                                 guard throttle.accept(p) else { return }
                                 DispatchQueue.main.async {
-                                    MainActor.assumeIsolated { self.overallProgress = p }
+                                    MainActor.assumeIsolated {
+                                        heartbeat.noteMainPing()
+                                        self.overallProgress = p
+                                    }
                                 }
                             }
                         )
@@ -145,9 +197,9 @@ final class OnDeviceProvisioner: ObservableObject {
             }
             overallProgress = 1.0
             DeviceSetup.shared.refresh()
-            WinLog.info("PROV", "provision finished imageCount=\(outcome.imageCount) footprint=\(winlog_footprint_mb())MB")
+            WinLog.info("PROV", "provision finished imageCount=\(outcome.imageCount) \(WinLog.memorySummary)")
         } catch {
-            WinLog.info("PROV", "provision FAILED: \(error.localizedDescription) footprint=\(winlog_footprint_mb())MB")
+            WinLog.info("PROV", "provision FAILED: \(error.localizedDescription) \(WinLog.memorySummary)")
             Self.removeQuiet(dir.appendingPathComponent("installer.img"))
             ProvisionEngine.removeIntermediates(dir)
             errorText = error.localizedDescription
@@ -188,9 +240,9 @@ enum ProvisionEngine {
             stepStates[i] = s
             let title = kProvisionStepTitles[i]
             switch s {
-            case .running: WinLog.info("PROV", "step \(i + 1) running: \(title) footprint=\(winlog_footprint_mb())MB")
-            case .done: WinLog.info("PROV", "step \(i + 1) done: \(title) footprint=\(winlog_footprint_mb())MB")
-            case .failed(let msg): WinLog.info("PROV", "step \(i + 1) failed: \(title) — \(msg) footprint=\(winlog_footprint_mb())MB")
+            case .running: WinLog.info("PROV", "step \(i + 1) running: \(title) \(WinLog.memorySummary)")
+            case .done: WinLog.info("PROV", "step \(i + 1) done: \(title) \(WinLog.memorySummary)")
+            case .failed(let msg): WinLog.info("PROV", "step \(i + 1) failed: \(title) — \(msg) \(WinLog.memorySummary)")
             case .pending: break
             }
             step(i, s)
@@ -199,6 +251,11 @@ enum ProvisionEngine {
         func subProgress(_ base: Double, _ span: Double) -> (Double) -> Void {
             { p in progress(base + p * span) }
         }
+
+        // 上一次失败/被系统杀掉可能留下半截 install.wim / swm / installer.img，先清掉再开工。
+        removeIntermediates(dir)
+        removeQuiet(dir.appendingPathComponent("installer.img"))
+        WinLog.info("PROV", "stale intermediates cleaned \(WinLog.memorySummary)")
 
         // 预飞：磁盘空间。安装介质 12 GiB，外加 install 镜像暂存与余量。
         let free = availableFreeBytes(dir)
@@ -244,7 +301,7 @@ enum ProvisionEngine {
         guard freeNow >= peakNeed else {
             throw provisionErr("磁盘空间不足：这条镜像在装机峰值需要约 \(mib(peakNeed)) MiB（含 12 GiB 安装介质），本机剩余 \(mib(freeNow)) MiB。请先清理机器目录。")
         }
-        WinLog.info("PROV", "carved install=\(mib(installTotal))MiB boot=\(mib(boot.bytes))MiB free=\(mib(freeNow))MiB peakNeed=\(mib(peakNeed))MiB")
+        WinLog.info("PROV", "carved install=\(mib(installTotal))MiB boot=\(mib(boot.bytes))MiB free=\(mib(freeNow))MiB peakNeed=\(mib(peakNeed))MiB \(WinLog.memorySummary)")
 
         // 3) 搬出文件：单文件 → install.wim；原 ISO 已是分卷 → 直接落成 install*.swm
         let bootDst = dir.appendingPathComponent("boot.wim")
@@ -252,9 +309,9 @@ enum ProvisionEngine {
         var swms: [URL] = []
 
         if installWims.count == 1 {
-            WinLog.info("PROV", "copy install.wim start offset=\(installWims[0].offset) bytes=\(mib(installWims[0].bytes))MiB")
+            WinLog.info("PROV", "copy install.wim start offset=\(installWims[0].offset) bytes=\(mib(installWims[0].bytes))MiB \(WinLog.memorySummary)")
             try iso.copy(installWims[0], to: installDst, progress: subProgress(0.25, 0.20))
-            WinLog.info("PROV", "copy install.wim done footprint=\(winlog_footprint_mb())MB")
+            WinLog.info("PROV", "copy install.wim done \(WinLog.memorySummary)")
         } else {
             for (i, w) in installWims.enumerated() {
                 let name = i == 0 ? "install.swm" : "install\(i + 1).swm"
@@ -265,9 +322,9 @@ enum ProvisionEngine {
                 swms.append(dst)
             }
         }
-        WinLog.info("PROV", "copy boot.wim start bytes=\(mib(boot.bytes))MiB")
+        WinLog.info("PROV", "copy boot.wim start bytes=\(mib(boot.bytes))MiB \(WinLog.memorySummary)")
         try iso.copy(boot, to: bootDst, progress: subProgress(0.45, 0.05))
-        WinLog.info("PROV", "copy boot.wim done footprint=\(winlog_footprint_mb())MB")
+        WinLog.info("PROV", "copy boot.wim done \(WinLog.memorySummary)")
         mark(1, .done)
 
         // 4) 单文件 install.wim → swm 分卷；已分卷的直接校验非空
@@ -723,13 +780,18 @@ final class IsoImage {
     func copy(_ wim: CarvedWim, to dst: URL, progress: (Double) -> Void) throws {
         // 用 POSIX read/write + 复用缓冲区搬运整段 WIM：不经过 FileHandle/Data 包装，
         // 避免大循环里临时对象堆积和 NSException，且可精确报 errno。
+        // 同时对源/目标开 F_NOCACHE，并每 128MiB fdatasync 一次，避免几千 MiB 脏页
+        // 同时压在统一缓冲池里把 App 推到 jetsam 边缘。
         let inFD = open(url.path, O_RDONLY)
         guard inFD >= 0 else { throw provisionErr("打不开 ISO（errno \(errno)）") }
         defer { close(inFD) }
+        _ = fcntl(inFD, F_NOCACHE, 1)
         try? FileManager.default.removeItem(at: dst)
-        let outFD = open(dst.path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+        // O_RDWR：复制完用 pread 校验目的文件头
+        let outFD = open(dst.path, O_RDWR | O_CREAT | O_TRUNC, 0644)
         guard outFD >= 0 else { throw provisionErr("写不了 \(dst.lastPathComponent)（errno \(errno)）") }
         defer { close(outFD) }
+        _ = fcntl(outFD, F_NOCACHE, 1)
         guard lseek(inFD, off_t(wim.offset), SEEK_SET) == off_t(wim.offset) else {
             throw provisionErr("ISO 定位失败（offset \(wim.offset)）")
         }
@@ -744,23 +806,36 @@ final class IsoImage {
         while left > 0 {
             let want = Int(min(UInt64(chunkSize), left))
             let n = read(inFD, buf, want)
-            if n <= 0 { throw provisionErr("ISO 读中断（已读 \(done >> 20) MiB，errno \(errno)）") }
+            if n <= 0 { throw provisionErr("ISO 读中断（已读 \(String(format: "%.1f", Double(done) / 1_048_576)) MiB，errno \(errno)）") }
             var off = 0
             while off < n {
                 let w = write(outFD, buf + off, n - off)
-                if w <= 0 { throw provisionErr("写 \(dst.lastPathComponent) 失败（已写 \(done >> 20) MiB，errno \(errno)）") }
+                if w <= 0 { throw provisionErr("写 \(dst.lastPathComponent) 失败（已写 \(String(format: "%.1f", Double(done) / 1_048_576)) MiB，errno \(errno)）") }
                 off += w
             }
             done += UInt64(n)
             left -= UInt64(n)
-            if done >= nextLog {
-                WinLog.info("IO", "copy \(dst.lastPathComponent) \(done >> 20)/\(wim.bytes >> 20) MiB footprint=\(winlog_footprint_mb())MB")
-                nextLog = done + (256 << 20)
+            if done >= nextLog || left == 0 {
+                // 刷新脏页并记录内存水位；每 128MiB 一条，崩溃前最后一行即精确水位。
+                fdatasync(outFD)
+                WinLog.info("IO", "copy \(dst.lastPathComponent) \(String(format: "%.1f", Double(done) / 1_048_576))/\(String(format: "%.1f", Double(wim.bytes) / 1_048_576)) MiB \(WinLog.memorySummary)")
+                nextLog = done + (128 << 20)
             }
             progress(Double(done) / Double(wim.bytes))
         }
         fsync(outFD)
-        WinLog.info("IO", "copy \(dst.lastPathComponent) finished \(wim.bytes >> 20) MiB footprint=\(winlog_footprint_mb())MB")
+
+        // 完成后校验：大小与 WIM 魔数都对才算拷贝成功，避免半截文件被拿去 split。
+        var st = stat()
+        guard fstat(outFD, &st) == 0, UInt64(st.st_size) == wim.bytes else {
+            throw provisionErr("\(dst.lastPathComponent) 写入不完整（期望 \(wim.bytes) 字节）")
+        }
+        var magic = [UInt8](repeating: 0, count: 8)
+        guard pread(outFD, &magic, 8, 0) == 8,
+              magic == [0x4D, 0x53, 0x57, 0x49, 0x4D, 0, 0, 0] else {
+            throw provisionErr("\(dst.lastPathComponent) 头部校验失败（不是 MSWIM）")
+        }
+        WinLog.info("IO", "copy \(dst.lastPathComponent) verified \(wim.bytes >> 20) MiB \(WinLog.memorySummary)")
     }
 
     private func readRange(at off: UInt64, count: Int) throws -> Data? {
@@ -818,7 +893,7 @@ enum WimEditor {
 
         do {
             var rc = try splitOnce(wim, to: out, chunkBytes: chunkBytes)
-            WinLog.info("WIM", "split attempt 1 rc=\(rc) footprint=\(winlog_footprint_mb())MB")
+            WinLog.info("WIM", "split attempt 1 rc=\(rc) \(WinLog.memorySummary)")
             if rc == Self.errUnsupported {
                 // solid WIM 不能直接 split：导出为普通 LZX WIM
                 cleanSwms()
@@ -830,9 +905,9 @@ enum WimEditor {
                 converted = tmp
                 // 源镜像是 solid 的，转换完先删掉释放空间（调用方之后还会再删一次，无副作用）
                 Self.removeQuiet(wim)
-                WinLog.info("WIM", "converted WIM ready; splitting to swm; footprint=\(winlog_footprint_mb())MB")
+                WinLog.info("WIM", "converted WIM ready; splitting to swm; \(WinLog.memorySummary)")
                 rc = try splitOnce(tmp, to: out, chunkBytes: chunkBytes)
-                WinLog.info("WIM", "split attempt 2 rc=\(rc) footprint=\(winlog_footprint_mb())MB")
+                WinLog.info("WIM", "split attempt 2 rc=\(rc) \(WinLog.memorySummary)")
             }
             guard rc == 0 else {
                 cleanSwms()
@@ -890,7 +965,7 @@ enum WimEditor {
         let hb = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         hb.schedule(deadline: .now() + 10, repeating: 10)
         hb.setEventHandler {
-            WinLog.info("WIM", "converting solid->LZX ... footprint=\(winlog_footprint_mb())MB")
+            WinLog.info("WIM", "converting solid->LZX ... \(WinLog.memorySummary)")
         }
         hb.resume()
         defer { hb.cancel() }
@@ -901,7 +976,7 @@ enum WimEditor {
             throw provisionErr("打开固态压缩 install.wim 失败（错误码 \(openRC)）")
         }
         defer { wimlib_free(sw) }
-        WinLog.info("WIM", "solid open ok footprint=\(winlog_footprint_mb())MB")
+        WinLog.info("WIM", "solid open ok \(WinLog.memorySummary)")
 
         var dstWim: OpaquePointer?
         let createRC = wimlib_create_new_wim(WIMLIB_COMPRESSION_TYPE_LZX, &dstWim)
@@ -914,12 +989,12 @@ enum WimEditor {
         guard exportRC == 0 else {
             throw provisionErr("导出 install 镜像失败（错误码 \(exportRC)）")
         }
-        WinLog.info("WIM", "export ok, writing LZX WIM... footprint=\(winlog_footprint_mb())MB")
+        WinLog.info("WIM", "export ok, writing LZX WIM... \(WinLog.memorySummary)")
 
         let writeRC = dst.path.withCString {
             wimlib_write(dw, $0, WIMLIB_ALL_IMAGES, 0, 0)
         }
-        WinLog.info("WIM", "write rc=\(writeRC) footprint=\(winlog_footprint_mb())MB")
+        WinLog.info("WIM", "write rc=\(writeRC) \(WinLog.memorySummary)")
         guard writeRC == 0 else {
             throw provisionErr("写入标准 install.wim 失败（错误码 \(writeRC)）")
         }
