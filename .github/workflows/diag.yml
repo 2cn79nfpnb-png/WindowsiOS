@@ -1,0 +1,14 @@
+name: diag
+on: workflow_dispatch
+jobs:
+  d:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - run: |
+          uname -m
+          xcodebuild -version
+          for f in xcodegen meson ninja pkg-config wimlib autoconf automake libtool python3; do
+            printf "%s: " "$f"; command -v "$f" || echo MISSING
+          done
+          brew list --versions xcodegen meson ninja pkg-config wimlib autoconf automake libtool || true
