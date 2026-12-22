@@ -3,8 +3,9 @@ CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
 OBJCFLAGS = -fobjc-arc -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
 B = build
 
-SLIRP_CFLAGS = $(shell PATH=/opt/homebrew/bin:$$PATH pkg-config --cflags slirp)
-SLIRP_LIBS = $(shell PATH=/opt/homebrew/bin:$$PATH pkg-config --libs slirp)
+BREW_PREFIX := $(shell if [ -x /opt/homebrew/bin/brew ]; then echo /opt/homebrew; elif [ -x /usr/local/bin/brew ]; then echo /usr/local; else echo /usr/local; fi)
+SLIRP_CFLAGS = $(shell PATH=$(BREW_PREFIX)/bin:$$PATH pkg-config --cflags slirp)
+SLIRP_LIBS = $(shell PATH=$(BREW_PREFIX)/bin:$$PATH pkg-config --libs slirp)
 
 CORE = $(B)/classify.o $(B)/operands.o $(B)/translate.o $(B)/dispatch.o $(B)/mmu.o $(B)/memop.o \
        $(B)/exception.o $(B)/sysreg.o $(B)/machine.o
