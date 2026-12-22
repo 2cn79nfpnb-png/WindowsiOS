@@ -12,9 +12,13 @@
 
 </div>
 
+[English](#english) · [中文](#中文) · [日本語](#日本語) · [한국어](#한국어)
+
 ---
 
-## Visual Showcase
+## English
+
+### Visual Showcase
 
 <table>
   <tr>
@@ -52,7 +56,7 @@
 
 ---
 
-## Phone-Only Mode
+### Phone-Only Mode
 
 This fork (`phone-only` branch) removes the Mac from the loop: build the IPA in GitHub Actions, install it with TrollStore / Esign on the phone, enable JIT from the phone via StikDebug (`stikjit://`), and provision / boot Windows entirely on device.
 
@@ -62,7 +66,7 @@ This fork (`phone-only` branch) removes the Mac from the loop: build the IPA in 
 - Files live in `Documents/Machines/Win11`: `code.fd`, `vars.fd`, `windows11.hvsparse`
 - Installer media builder (GPT + FAT32, no third-party deps): `make test-imgbuild`
 
-## What Didn't Exist Before This
+### What Didn't Exist Before This
 
 Prior to `WindowsiOS`, booting and interactively using **unmodified retail Microsoft Windows 11 24H2 ARM64** (`Build 26100`) — complete with **Microsoft Edge**, **Antigravity `2.31.0`**, **Prism x86-64 emulation (`xtajit64.dll`)**, **full-duplex Speaker + Microphone audio**, and **passkey-capable Google OAuth** — at near-native speed on **non-jailbroken modern iOS** did not publicly exist:
 
@@ -76,7 +80,7 @@ Prior to `WindowsiOS`, booting and interactively using **unmodified retail Micro
 
 ---
 
-## Standing on the Shoulders of Giants — Upstream Credits
+### Standing on the Shoulders of Giants — Upstream Credits
 
 `WindowsiOS` would not exist without the trailblazing open-source work of the iOS virtualization, binary-translation, and firmware communities. Full license notices and attributions are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md):
 
@@ -90,7 +94,7 @@ Prior to `WindowsiOS`, booting and interactively using **unmodified retail Micro
 
 ---
 
-## System Architecture
+### System Architecture
 
 ```mermaid
 flowchart TB
@@ -136,7 +140,7 @@ flowchart TB
 
 ---
 
-## What Was Original & Hard — Built Here with Gemini 4 Carbon
+### What Was Original & Hard — Built Here with Gemini 4 Carbon
 
 Bringing unmodified Windows 11 24H2 ARM64 to full interactive life on a non-jailbroken foldable iPhone required solving a chain of deep OS kernel, ARMv8 architecture, PCIe/USB/HDA hardware, and iOS TXM memory problems. Every piece of this bring-up and engineering was built with **Gemini 4 Carbon**:
 
@@ -184,7 +188,7 @@ Windows 11 24H2 refuses FDT/DeviceTree boot and demands a compliant ServerReady/
 
 ---
 
-## Virtual Machine Physical Memory Map & PCIe Topology
+### Virtual Machine Physical Memory Map & PCIe Topology
 
 | Guest Physical Address | Size | Device / Subsystem | Implementation |
 | :--- | :--- | :--- | :--- |
@@ -208,7 +212,7 @@ Windows 11 24H2 refuses FDT/DeviceTree boot and demands a compliant ServerReady/
 
 ---
 
-## Building, Provisioning & Deploying
+### Building, Provisioning & Deploying
 
 > **Note:** No disk images (`*.img`, `*.hvsparse`), UEFI firmware binaries (`*.fd`), or Windows/driver ISOs (`*.esd`, `*.iso`, `*.exe`) are stored in git. All large artifacts live exclusively inside `work/` and `build/` (enforced by [`.gitignore`](.gitignore)).
 
@@ -261,7 +265,7 @@ xcrun devicectl device install app --device <DEVICE_UDID> \
 
 ---
 
-## Repository Layout
+### Repository Layout
 
 ```text
 WindowsiOS/
@@ -279,6 +283,236 @@ WindowsiOS/
 
 ---
 
-## License
+### License
 
 `WindowsiOS` is free software licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [`LICENSE`](LICENSE) for the full license text and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete upstream attributions and third-party license notices.
+
+---
+
+## 中文
+
+### 简介
+
+在**未越狱的现代 iOS** 上，以接近原生的 JIT 速度运行完整的 **Microsoft Windows 11 24H2 ARM64**。已在可折叠机型 **iPhone Duo**（`iPhone19,4` · Apple A20 Pro · iOS 27 TXM）上完成端到端验证，未使用 `Hypervisor.framework`。
+
+### 仅手机模式
+
+本分支（`phone-only`）把 Mac 从流程中移除：在 GitHub Actions 构建 IPA，用 TrollStore / Esign 装到手机，在手机上通过 StikDebug（`stikjit://`）开启 JIT，全部在设备上完成 Windows 的准备与启动。
+
+- 完整说明：[`docs/PHONE_ONLY.md`](docs/PHONE_ONLY.md)
+- 应用内向导：`ios/Sources/DeviceSetupView.swift`（JIT → 文件 → 启动）
+- 云端构建：`.github/workflows/build-ipa.yml`（未签名 IPA 产物）
+- 文件位于 `Documents/Machines/Win11`：`code.fd`、`vars.fd`、`windows11.hvsparse`
+- 安装介质构建器（GPT + FAT32，无第三方依赖）：`make test-imgbuild`
+
+### 此前不存在的方案
+
+在 `WindowsiOS` 之前，在未越狱的现代 iOS 上以近原生速度启动并交互式使用**未改动的零售版 Windows 11 24H2 ARM64**（`Build 26100`），连同 **Microsoft Edge**、**Antigravity `2.31.0`**、**Prism x86-64 模拟（`xtajit64.dll`）**、**全双工扬声器 + 麦克风音频**、**可通行 Passkey 的 Google OAuth**，此前并不公开存在：
+
+1. **原生 iOS 无硬件虚拟化**：自 iOS 16.4 起，苹果在原生 iOS 上限制了 `com.apple.developer.kernel.hypervisor`（`Hypervisor.framework`），非越狱 iPhone/iPad 永久失去 EL2 硬件虚拟化（`UTM HV`）。在 iOS 26/27 硬件（如 A20 Pro）上，苹果的 **可信执行监视器（TXM）** 还会对任意 `MAP_JIT` 执行施加严格的硬件页表签名。
+2. **解释器模拟器跑 Windows 11 24H2 慢 5–10 倍**：UTM SE 等侧载/商店模拟器回退到 QEMU 的 **TCG 线程解释器**（`TCI`）。纯解释下现代 Windows 11 24H2 要数十分钟才到桌面，也无法交互式驱动 Edge、Antigravity 这类重多进程 Chromium/Electron 栈。
+3. **ARM64 二进制翻译此前只面向 macOS / Linux 客户机，没有 Windows NT**：[`Leviidev/Henge`](https://github.com/Leviidev/Henge) 证明了 EL1&0 的 ARM64→ARM64 动态二进制翻译器配软件 MMU 与 TXM 双映射 JIT，可在现代 iPhone 上近原生跑 macOS（`vmapple`，16 KB 页）。但此前没有开源引擎把 TXM ARM64→ARM64 JIT 翻译与 **Windows NT ARM64 内核（`ntoskrnl.exe`）** 所需的一切结合起来：
+   - 在 16 KB Darwin 宿主上运行严格的 **4 KB 一级翻译粒度**（`TG0`/`TG1`）；
+   - Windows NT 的 **`TCR_EL1.A1 = 1`**：ASID 放在 `TTBR1_EL1[63:48]`，以及 `KiSwapProcess` 内短暂的 `ASID 0` 切换；
+   - Windows 11 的 **Prism（`xtajit64.dll`）** 非对齐 `FEAT_LRCPC2`（`LDAPUR`/`STLUR`）内存序语义（`SCTLR_EL1.nAA = 1`）；
+   - 一套完整的 **UEFI + ACPI 6.3 + GICv3 LPI/ITS MSI-X + PCIe NVMe + USB 3.0 xHCI + Intel ICH6 HD Audio + WHQL VirtIO-Net** PC 平台，且能从容装进 iOS 的 Jetsam 内存预算。
+
+### 技术要点（7 项硬骨头）
+
+1. **Windows NT 4 KB 软件 MMU 与 `TCR_EL1.A1 = 1` ASID 键控 `HvTlbStash`**：`ntoskrnl.exe` 强制 4 KB 一级粒度；系统寄存器层暴露 Cortex-A76 r4p1 的 `MIDR_EL1`、校准的 `PMCCNTR_EL0`，以及 4 级按特权划分的软件 TLB 表（打包进单条 128 字节缓存行，内核 `PAN` 在用户拷贝间切换时不必冲刷 TLB），配 2 MB / 1 GB 大块 Bloom 过滤器做快速范围 `TLBI`。针对 Windows 把进程 ASID 放进 `TTBR1`、上下文切换时短暂穿过 `ASID 0` 的问题，`hv_mmu_ukey()` 在 `TCR.A1 == 1` 时从 `TTBR1` 读取 ASID 合成规范地址空间键，`ASID == 0` 时显式返回 0；`HvTlbStash` 在上下文切换间以微秒级保存/恢复约 266–313 个活动用户 TLB 槽位，无需重走四级页表。
+2. **内联 ARMv8.1 LSE 独占原子操作与 Clang `LDXR`/`LDAXR XZR` 缺陷**：Windows NT 分发器、堆、I/O 管理器每秒数百万次执行无锁 128 位 `SLIST`（`LDXP`/`LDAXP`、`STXP`/`STLXP`）。翻译器把 64/128 位独占直接降为内联 Apple Silicon `LDP` + ARMv8.1 LSE `CASPAL` 快路径。Chromium/Electron 代码常发出 `ldxr xzr, [rn]`（`rt == 31`），而 `31` 在 `LDXR` 中编码 `XZR`、在 `MOV`/`ADD` 中编码 `SP`；翻译器总是先载入暂存 `x6` 并记录，`rt == 31` 时抑制回写，避免冲掉客户机 `SP` 或 CAS 永久失败死锁。
+3. **Windows Prism（`xtajit64.dll`）非对齐 `FEAT_LRCPC2` 模拟**：Prism 以 `SCTLR_EL1.nAA = 1` 运行，发出非对齐 `LDAPUR`/`STLUR`/`LDAPR`；而 Apple Silicon 上的 Darwin/XNU 在 EL0 用户空间强制 `nAA = 0`，原生非对齐访问会立刻 `SIGBUS`（`EXC_ARM_DA_ALIGN`）。翻译层对 `HV_MEM_ORDERED` 访问施加内联对齐掩码：对齐指令在 1 条指令内原生内联执行，非对齐则平滑转去 `core/memop.c` 的获取/释放围栏软件辅助例程。
+4. **完整 Windows 兼容虚拟硬件平台**：Windows 11 24H2 拒绝 FDT/设备树启动，要求合规的 ServerReady/PC 级 UEFI + ACPI + MSI-X 拓扑。包括双 64 MB flash bank（只读 `HvRam` 代码 + 持久 Intel CFI01 NVRAM，让 `bcdboot` `Boot0001` 项跨重启保留）、程序化 ACPI 6.3 + GICv3 ITS（`RSDP`/`XSDT`/`FADT`/`GTDT`/`MCFG`/`MADT`/`IORT`/`DSDT`）、NVMe 1.4、符合 `USBXHCI.SYS` 的 USB 3.0 xHCI（`ED = 1` 累计传输长度 `EDTLA`、`CC_STALL` 端点挂起恢复）、WHQL `virtio-net`；PCIe 端点宣称 Root Complex 集成端点能力，使 `pci.sys` 接受总线 0 设备。
+5. **从零实现 PCIe Intel ICH6 全双工 HD Audio**：Red Hat `virtio-win` 套件没有 Windows `virtio-snd` 驱动。为在 Windows 11 ARM64 实现零驱动安装的即插即用音频，在 `devices/hda.c` 从零搭出完整 **Intel ICH6 高清音频 PCIe 控制器（`8086:2668`，`PCI\CC_0403`）**，配 6 节点全双工 HDA Codec（`1af4:0022`）：Root → 音频功能组 → 立体声 DAC + 扬声器 Pin Complex → 立体声 ADC + 麦克风 Pin Complex；完整 CORB/RIRB 动词环、24.000 MHz `WALCLK`、DMA 位置缓冲、`LPIB` 与分散聚集 BDL 流。Windows 11 首启自动绑定收件箱 `hdaudbus.sys` + `HdAudio.sys`，向 iOS `RemoteIO` 无锁流式播放 48 kHz S16LE，并从 iOS `AudioQueueNewInput` 实时采集麦克风。
+6. **384 MiB TXM 双映射 JIT + 4.5 GB 免台账 RAM + 轻量化 Windows 11**：iOS 26/27 TXM 设备上，高于 `0x7000000000` 的可执行 JIT 映射会卡死在硬件。`winios_jit.c` 在 Mach-O 加载时于 `__DATA` 中预留 `0x180000000` 以下的静态零填区，在 `debugserver` 的 `_M<size>,rx` 分配前释放它以申领 **384 MiB RX/RW 双映射 JIT**；`CS_DEBUGGED` 激活期间用 `mach_make_memory_entry_64` + `LEDGER_NO_FOOTPRINT` 预分配 **4,608 MiB（4.5 GB）免 Jetsam 客户机内存**，在 LLDB 分离前保留约 2–3 GB iOS Jetsam 余量。离线 WinPE 加自研无依赖 ARM64 Win32 工具做注册表蜂巢手术，剥离 35+ 个后台 UWP/遥测/Defender/索引器占用与 KVA Shadow 开销，把 Windows 11 24H2 桌面空闲内存压到 **`1.46 GB / 4.5 GB`（约 31.7%）**，4 个 A20 Pro 性能核 vCPU 上 **`89%` WFI 空闲**，打包进紧凑 `hvsparse` 块镜像。
+7. **折叠 iPhone Duo 超极本 UI + 原生 iOS `SafariSheet` OAuth 桥**：挂接 iOS 27 的 `UIHingeInteraction` 在两种姿态间流畅切换——折叠笔记本模式（上半 50% 窄边框 Obsidian-Glass Metal 屏盖 + 下半 50% Midnight-Sapphire CNC 甲板，6 行巧克力键盘 + 120 Hz 触感磨砂玻璃多点触控板）；展开开放工作室模式（全屏 Windows 11 平板/桌面画布 + 自动隐藏磨砂指令胶囊）。桌面 IDE（如 Antigravity `2.31.0`）登录时，OAuth `redirect_uri` 指向 Windows 内临时 `http://localhost:<PORT>/oauth-callback`；`WinIOSBrowser.exe`（14 KB 无依赖 `AArch64` Win32 可执行，注册为 `WinIOSHTML`/`MSEdgeHTM`）解析重定向 URI、起客户机 TCP 中继并通过 `/.henge/expose-port` 在双栈 iOS 回环上转发，再调 `/.henge/open-url` 弹出 iOS 原生 **`SFSafariViewController`**，直接复用已有 iOS Safari 的 Google 会话、Passkeys 与 Face ID；令牌回到 Windows 后经 `/.henge/oauth-done` 自动收起页面并触感确认。
+
+### 内存映射与 PCIe 拓扑
+
+| 客户机物理地址 | 大小 | 设备 / 子系统 | 实现 |
+| :--- | :--- | :--- | :--- |
+| `0x0000_0000` | `64 MiB` | `pflash0` — EDK2 `ArmVirtQemu` UEFI 代码（只读 `HvRam`） | [`devices/pflash.c`](devices/pflash.c) |
+| `0x0400_0000` | `64 MiB` | `pflash1` — 持久 Intel CFI01 UEFI 变量存储（`vars.fd`） | [`devices/pflash.c`](devices/pflash.c) |
+| `0x0800_0000` | `64 KiB` | ARM GICv3 分发器（`GICD`） | [`devices/gicv3.c`](devices/gicv3.c) |
+| `0x0808_0000` | `128 KiB` | ARM GICv3 中断翻译服务（`GIC ITS#0`，LPI MSI-X） | [`devices/gicv3.c`](devices/gicv3.c) |
+| `0x080A_0000` | `15 MiB` | ARM GICv3 每 vCPU 重分发器（`GICR`） | [`devices/gicv3.c`](devices/gicv3.c) |
+| `0x0900_0000` | `64 KiB` | PrimeCell `PL011` UART、`PL031` RTC、`fw_cfg` + `ramfb`、`PL061` GPIO、ACPI GED | [`devices/winvirt.c`](devices/winvirt.c) |
+| `0x1000_0000` | `752 MiB` | PCIe 32 位 MMIO 窗口 + PIO（`0x3EFF0000`） | [`devices/pcie.c`](devices/pcie.c) |
+| `0x4000_0000` | `4.5 GiB` | 客户机系统 DRAM（iOS 上 `hv_alloc_no_footprint`） | [`devices/winvirt.c`](devices/winvirt.c) |
+| `0x40_1000_0000` | `256 MiB` | PCIe ECAM 配置空间（`MCFG`） | [`devices/pcie.c`](devices/pcie.c) |
+| `0x80_0000_0000` | `512 GiB` | PCIe 64 位高 MMIO BAR 窗口 | [`devices/pcie.c`](devices/pcie.c) |
+
+**PCIe GPEX 总线 `00` 端点：**
+- `00:00.0` — Red Hat GPEX 主机桥（`1b36:0008`）
+- `00:01.0` — VirtIO 网卡（`1af4:1000`，`libslirp` NAT + `/.henge/` WebDAV/OAuth 上的 WHQL `NetKVM`）
+- `00:02.0` — NVMe 1.4 控制器（`1b36:0010`，序列号 `WIN11IOS01`，MSI-X + `hvsparse` 后端）
+- `00:03.0` — USB 3.0 xHCI 主机控制器（`1b36:000d`，端口 1 HID 启动键盘 + 端口 2 绝对定位平板）
+- `00:04.0` — Intel ICH6 高清音频（`8086:2668`，Codec `1af4:0022` 立体声扬声器输出 + 立体声麦克风输入）
+
+### 构建、准备与部署
+
+> 注：磁盘镜像（`*.img`、`*.hvsparse`）、UEFI 固件二进制（`*.fd`）、Windows/驱动 ISO（`*.esd`、`*.iso`、`*.exe`）均不入库，全部只存在于 `work/` 与 `build/`（由 [`.gitignore`](.gitignore) 强制）。
+
+#### 前置条件
+- Apple Silicon macOS（M1 或更新；开发机为 M5 Pro），装 Xcode、`xcodegen`、`meson`、`ninja`、`pkg-config`、`libslirp`、`llvm`/`lld`（编译无依赖 `AArch64` Win32 客户机辅助程序）、Python 3。
+- 官方 Microsoft **Windows 11 24H2 ARM64** 零售 ESD 放到 `work/downloads/Win11_24H2_ARM64_en-us.esd`；EDK2 `QEMU_EFI.fd` 放到 `work/code.fd`；WHQL `virtio-win` `NetKVM`（`w11/ARM64`）驱动。
+
+#### 1. 构建引擎、单元测试、macOS 运行器与 iOS 静态库
+```bash
+# 为 arm64-apple-ios 交叉编译 libffi + glib + libslirp 到 ios/deps/
+./scripts/build_ios_deps.sh
+
+# 构建 macOS 主机 VM（build/winvm）、稀疏打包器（build/hvsparse）、iOS 库（build/ios/libwinvm.a），并跑核心 JIT/MMU 测试
+make -j8 all ios-lib test-core
+```
+
+#### 2. 准备并优化轻量化 Windows 11 24H2 ARM64 镜像
+```bash
+# 无人值守 WinPE DISM + NetKVM 注入 + BCDBOOT UEFI NVRAM 准备 -> work/windows11.img + work/vars.fd
+/opt/homebrew/bin/python3 scripts/provision_windows_arm64.py
+
+# 离线 WinPE DISM 去臃肿 + SeRestorePrivilege 注册表蜂巢手术 -> work/windows11_lite.img（1.46 GB 空闲 RAM）
+/opt/homebrew/bin/python3 scripts/optimize_windows_lite.py
+
+# 打包为 iOS 传输用的零跳过稀疏容器 -> work/windows11.hvsparse
+./build/hvsparse pack work/windows11_lite.img work/windows11.hvsparse
+```
+
+#### 3. macOS 本地运行（`build/winvm`）
+```bash
+HV_OAUTH_BRIDGE=1 ./build/winvm   --cpus 4 --ram 4608   --bios work/code.fd --vars work/vars.fd   --disk work/windows11_lite.img
+```
+
+#### 4. 在实体 iOS 26/27 TXM 硬件（iPhone Duo）上构建、安装与启动
+```bash
+# 从 ios/project.yml 生成 Xcode 工程并构建 Release iphoneos 包
+xcodegen generate --spec ios/project.yml
+xcodebuild -project ios/WindowsiOS.xcodeproj -scheme WindowsiOS -configuration Release   -sdk iphoneos -derivedDataPath build/DerivedData build
+
+# 安装 WindowsiOS.app，把 work/windows11.hvsparse + code.fd + vars.fd 拷到 Documents/Machines/Win11，
+# 然后以 --start-stopped 启动，经 LLDB 授予 384 MiB TXM JIT + 4,608 MiB 免台账 RAM，并干净分离：
+xcrun devicectl device install app --device <DEVICE_UDID>   build/DerivedData/Build/Products/Release-iphoneos/WindowsiOS.app
+./scripts/launch_on_duo.sh <DEVICE_UDID> me.ammaar.windowsios
+```
+
+### 仓库结构
+
+```text
+WindowsiOS/
+├── core/         # ARM64→ARM64 JIT 编译器、4 KB 一级软件 MMU、ASID HvTlbStash、LSE/LRCPC2 辅助
+├── devices/      # UEFI pflash、ACPI 6.3、GICv3 + ITS、PCIe GPEX、NVMe 1.4、USB 3.0 xHCI、Intel HDA、VirtIO-Net、120Hz Metal fb
+├── host/         # Mach 进入/退出汇编（enter.S）、双映射 JIT 分配器、CoreAudio 全双工后端、libslirp NAT、WebDAV/OAuth 共享、hvsparse
+├── ios/          # SwiftUI + UIKit iPhone Duo 应用（UIHingeInteraction 笔记本/工作室 UI、120Hz MetalDisplayView、SafariSheet OAuth、TXM JIT 桥）
+├── scripts/      # iOS 依赖自动构建、Windows 11 ARM64 ESD 准备、轻量化蜂巢优化、LLDB TXM 启动器
+├── tools/        # hvsparse CLI、无依赖 ARM64 WinPE 蜂巢手术（opt_hive_arm64.c）、WinIOSBrowser.exe OAuth 中继（winios_browser_arm64.c）
+├── tests/        # 指令分类器、操作数解码器、JIT 块、独占/LRCPC2 内存、异常、4 KB MMU 单元测试套件
+├── docs/images/  # 已验证的实体 iPhone Duo 与 macOS 展示截图
+├── LICENSE       # GNU General Public License v2.0 or later（GPL-2.0-or-later）
+└── THIRD_PARTY_NOTICES.md
+```
+
+### 上游致谢
+
+`WindowsiOS` 离不开 iOS 虚拟化、二进制翻译与固件社区的开创性开源工作。完整许可声明与署名见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：[`Leviidev/Henge`](https://github.com/Leviidev/Henge)（GPL-2.0-or-later，基础 ARM64→ARM64 DBT、软件 MMU、间接分支/返回缓存、WebDAV 传输、TXM 双映射 JIT 基底）、[`Leviidev/Husk`](https://github.com/Leviidev/Husk)（ARM64 BT 架构、libslirp 交叉编译补丁、设备端 JIT 辅助）、[`mxhm11cr/LinuxRunner`](https://github.com/mxhm11cr/LinuxRunner)（早期 ARM64 客户机 Bring-up 模式与 iOS 运行时/Jetsam 纪律）、[`StephenDev0/StikDebug`](https://github.com/StephenDev0/StikDebug) / `StikJIT`（MPL-2.0 / BSD-3-Clause）与 [`jkcoxson/idevice`](https://github.com/jkcoxson/idevice)（MIT，设备端 TXM 调试附着、RX/RW 页授权、`CS_DEBUGGED` 免台账内存）、[`libslirp`](https://gitlab.freedesktop.org/slirp/libslirp)（BSD-3-Clause，免 root 用户态 TCP/IP、DHCP、DNS NAT）、[TianoCore EDK2 `ArmVirtQemu`](https://github.com/tianocore/edk2)（BSD-2-Clause-Patent，`AARCH64` UEFI 固件）、[Red Hat `virtio-win`（`NetKVM`）](https://github.com/virtio-win/kvm-guest-drivers-windows)（BSD-3-Clause / GPL-2.0，WHQL 签名 Windows 11 ARM64 VirtIO 网卡驱动）。
+
+### 许可
+
+`WindowsiOS` 为自由软件，按 **GNU 通用公共许可证 v2.0 或更高**（`GPL-2.0-or-later`）发布。完整文本见 [`LICENSE`](LICENSE)；完整上游署名与第三方许可声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 日本語
+
+### WindowsiOS について
+
+**脱獄なしの現代 iOS** 上で、近原生 JIT 速度で完全な **Microsoft Windows 11 24H2 ARM64** を動かします。折りたたみ **iPhone Duo**（`iPhone19,4` · Apple A20 Pro · iOS 27 TXM）でエンドツーエンド検証済み、`Hypervisor.framework` は未使用です。
+
+### スマホオンリーモード
+
+このブランチ（`phone-only`）は Mac を経路から外します：GitHub Actions で IPA をビルドし、TrollStore / Esign で端末にインストール、StikDebug（`stikjit://`）で端末上から JIT を有効化し、Windows のプロビジョニングと起動をすべてデバイス上で完結します。
+
+- 完全手順：[`docs/PHONE_ONLY.md`](docs/PHONE_ONLY.md)
+- アプリ内ウィザード：`ios/Sources/DeviceSetupView.swift`（JIT → ファイル → 起動）
+- クラウドビルド：`.github/workflows/build-ipa.yml`（未署名 IPA 成果物）
+- ファイルは `Documents/Machines/Win11`：`code.fd`、`vars.fd`、`windows11.hvsparse`
+- インストールメディアビルダ（GPT + FAT32、第三者依存なし）：`make test-imgbuild`
+
+### 概要
+
+- ネイティブ iOS にはハードウェアハイパーバイザがありません（iOS 16.4 で `Hypervisor.framework` が制限、TXM が任意 `MAP_JIT` をハードウェア署名）。
+- インタプリタエミュレータは Windows 11 24H2 には 5–10 倍遅く、TCG 解釈ではデスクトップ到達まで数十分、重多プロセス Chromium/Electron は操作不能です。
+- ARM64 バイナリトランスレーションはこれまで macOS / Linux ゲスト向けで、Windows NT 向けはありませんでした。本リポジトリは TXM ARM64→ARM64 JIT と Windows NT ARM64 カーネルが要求する 4 KB 粒度、`TCR_EL1.A1 = 1` ASID、非对齐 `FEAT_LRCPC2`、完全な UEFI/ACPI/GICv3/NVMe/xHCI/HDA/VirtIO-Net を統合します。
+
+### 技術の要点
+
+1. **4 KB ソフトウェア MMU と ASID キー `HvTlbStash`**：`TCR.A1 == 1` 時に `TTBR1` から ASID を読み、`ASID 0` を明示的に除外。文脈切替間に 266–313 スロットをマイクロ秒で保存/復元。
+2. **インライン LSE アトミックスと `LDXR XZR` 対策**：128 ビット `SLIST` を `LDP` + `CASPAL` に降格。`rt == 31` 時は書き戻しを抑制し、`SP` 上書きと CAS 無限失敗を回避。
+3. **Prism 非对齐 LRCPC2 エミュレーション**：Darwin EL0 は `nAA = 0` のため非对齐原生アクセスは `SIGBUS`。整列命令はネイティブインライン、非对齐はソフトフェンス補助へ分岐。
+4. **Windows 互換仮想ハードウェア**：二重 64 MB flash、ACPI 6.3 + GICv3 ITS、NVMe 1.4、`USBXHCI.SYS` 準拠 xHCI、WHQL virtio-net。
+5. **Intel ICH6 HD Audio をゼロから実装**：6 ノード全二重コーデック、CORB/RIRB 動詞リング、DMA 位置バッファ。Windows 11 受信トレイドライバが自動バインド。
+6. **384 MiB TXM 双マップ JIT + 4.5 GB 免台帳 RAM + 軽量 Windows 11**：`__DATA` で低 VA 領域を予約、`CS_DEBUGGED` 中に `LEDGER_NO_FOOTPRINT` で 4.5 GB を事前確保。オフライン WinPE で蜂巢手術し、アイドル RAM を **1.46 GB / 4.5 GB（約 31.7%）**、4 vCPU で **89% WFI アイドル** に圧縮。
+7. **折りたたみ UI + ネイティブ `SafariSheet` OAuth ブリッジ**：`UIHingeInteraction` でクラムシェル/スタジオ態勢を切替。`WinIOSBrowser.exe` が `localhost` OAuth リダイレクトを解析し、`SFSafariViewController` で Google セッション・Passkeys・Face ID を再利用。
+
+### ビルド概要
+
+- 前提：Apple Silicon macOS（M1+）、Xcode、`xcodegen`、`meson`、`ninja`、`pkg-config`、`libslirp`、`llvm`/`lld`、Python 3。
+- 依存ビルド：`./scripts/build_ios_deps.sh`
+- 全体ビルド + テスト：`make -j8 all ios-lib test-core`
+- イメージ準備・最適化：`scripts/provision_windows_arm64.py` → `scripts/optimize_windows_lite.py` → `./build/hvsparse pack`
+- macOS 実行：`HV_OAUTH_BRIDGE=1 ./build/winvm --cpus 4 --ram 4608 --bios work/code.fd --vars work/vars.fd --disk work/windows11_lite.img`
+- 実機：`xcodegen generate --spec ios/project.yml` → `xcodebuild ... Release iphoneos` → `devicectl device install app` → `./scripts/launch_on_duo.sh`
+
+> 詳細な手順・メモリマップ・PCIe トポロジ・リポジトリ構成・ライセンスは「中文」セクションを参照してください。
+
+### ライセンス
+
+**GPL-2.0-or-later**。詳細は [`LICENSE`](LICENSE)、第三者帰属は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 한국어
+
+### WindowsiOS 소개
+
+**탈옥 없는 현대 iOS**에서 근원접속 JIT 속도로 전체 **Microsoft Windows 11 24H2 ARM64**를 실행합니다. 폴더블 **iPhone Duo**(`iPhone19,4` · Apple A20 Pro · iOS 27 TXM)에서 종단 간 검증 완료, `Hypervisor.framework`를 사용하지 않았습니다.
+
+### 폰 전용 모드
+
+이 브랜치(`phone-only`)는 Mac을 절차에서 제외합니다. GitHub Actions로 IPA를 빌드하고, TrollStore / Esign으로 기기에 설치한 뒤, StikDebug(`stikjit://`)로 기기에서 JIT를 켜고 Windows 프로비저닝과 부팅을 모두 기기에서 완료합니다.
+
+- 전체 절차: [`docs/PHONE_ONLY.md`](docs/PHONE_ONLY.md)
+- 앱 내 마법사: `ios/Sources/DeviceSetupView.swift`(JIT → 파일 → 부팅)
+- 클라우드 빌드: `.github/workflows/build-ipa.yml`(서명 없는 IPA 산출물)
+- 파일 위치: `Documents/Machines/Win11`(`code.fd`, `vars.fd`, `windows11.hvsparse`)
+- 설치 미디어 빌더(GPT + FAT32, 타 의존 없음): `make test-imgbuild`
+
+### 개요
+
+- 네이티브 iOS에는 하이퍼바이저가 없습니다(iOS 16.4에서 `Hypervisor.framework` 제한, TXM이 임의 `MAP_JIT`에 하드웨어 서명 적용).
+- 인터프리터 에뮬레이터는 Windows 11 24H2에서 5–10배 느리며, TCG 해석으로는 데스크톱 진입까지 수십 분, 무거운 다중 프로세스 Chromium/Electron은 조작 불가입니다.
+- ARM64 바이너리 트랜스레이션은 지금까지 macOS / Linux 게스트 대상이었고 Windows NT 대상은 없었습니다. 이 리포지토리는 TXM ARM64→ARM64 JIT와 Windows NT ARM64 커널이 요구하는 4 KB 그래뉴일, `TCR_EL1.A1 = 1` ASID, 비정렬 `FEAT_LRCPC2`, 완전한 UEFI/ACPI/GICv3/NVMe/xHCI/HDA/VirtIO-Net을 통합합니다.
+
+### 기술 핵심 요약
+
+1. **4 KB 소프트웨어 MMU와 ASID 키 `HvTlbStash`**: `TCR.A1 == 1`일 때 `TTBR1`에서 ASID를 읽고 `ASID 0`을 명시적으로 제외. 컨텍스트 전환 간 266–313 슬롯을 마이크로초에 저장/복원.
+2. **인라인 LSE 아토믹과 `LDXR XZR` 대응**: 128비트 `SLIST`를 `LDP` + `CASPAL`로 낮춤. `rt == 31`일 때 쓰기 되돌림을 억제해 `SP` 덮어쓰기와 CAS 무한 실패 방지.
+3. **Prism 비정렬 LRCPC2 에뮬레이션**: Darwin EL0는 `nAA = 0`이라 비정렬 네이티브 접근 시 `SIGBUS`. 정렬 명령은 네이티브 인라인, 비정렬은 소프트 펜스 보조로 분기.
+4. **Windows 호환 가상 하드웨어**: 이중 64 MB flash, ACPI 6.3 + GICv3 ITS, NVMe 1.4, `USBXHCI.SYS` 준수 xHCI, WHQL virtio-net.
+5. **Intel ICH6 HD Audio를 처음부터 구현**: 6노드 전이중 코덱, CORB/RIRB 동사 링, DMA 위치 버퍼. Windows 11 인박스 드라이버가 자동 바인딩.
+6. **384 MiB TXM 이중 매핑 JIT + 4.5 GB 면제 RAM + 경량 Windows 11**: `__DATA`에서 저 VA 영역 예약, `CS_DEBUGGED` 중 `LEDGER_NO_FOOTPRINT`로 4.5 GB 사전 확보. 오프라인 WinPE로 하이브 수술해 유휴 RAM을 **1.46 GB / 4.5 GB(약 31.7%)**, 4 vCPU에서 **89% WFI 유휴**로 압축.
+7. **폴더블 UI + 네이티브 `SafariSheet` OAuth 브릿지**: `UIHingeInteraction`으로 클램셸/스튜디오 자세 전환. `WinIOSBrowser.exe`가 `localhost` OAuth 리다이렉트를 분석하고 `SFSafariViewController`로 Google 세션·Passkeys·Face ID를 재사용.
+
+### 빌드 개요
+
+- 전제: Apple Silicon macOS(M1+), Xcode, `xcodegen`, `meson`, `ninja`, `pkg-config`, `libslirp`, `llvm`/`lld`, Python 3.
+- 의존 빌드: `./scripts/build_ios_deps.sh`
+- 전체 빌드 + 테스트: `make -j8 all ios-lib test-core`
+- 이미지 준비·최적화: `scripts/provision_windows_arm64.py` → `scripts/optimize_windows_lite.py` → `./build/hvsparse pack`
+- macOS 실행: `HV_OAUTH_BRIDGE=1 ./build/winvm --cpus 4 --ram 4608 --bios work/code.fd --vars work/vars.fd --disk work/windows11_lite.img`
+- 실기: `xcodegen generate --spec ios/project.yml` → `xcodebuild ... Release iphoneos` → `devicectl device install app` → `./scripts/launch_on_duo.sh`
+
+> 전체 절차·메모리 맵·PCIe 토폴로지·리포지토리 구성·라이선스는 「中文」섹션을 참고하세요.
+
+### 라이선스
+
+**GPL-2.0-or-later**. 자세한 내용은 [`LICENSE`](LICENSE), 제3자 귀속은 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
