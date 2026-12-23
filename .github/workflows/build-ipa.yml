@@ -21,30 +21,35 @@ jobs:
 
       - name: Toolchain
         run: |
+          set -e
           xcodebuild -version
           mkdir -p "$HOME/bin"
+          EXTRA_PATH="$HOME/bin"
           # xcodegen：直接下 GitHub release，避开 intel runner 上 brew 升级依赖从源码编译
           if ! command -v xcodegen >/dev/null 2>&1; then
-            URL=$(curl -fsSL https://api.github.com/repos/yonaskolb/XcodeGen/releases/latest \
+            URL=$(curl -fsSL --retry 3 https://api.github.com/repos/yonaskolb/XcodeGen/releases/latest \
               | python3 -c 'import json,sys; d=json.load(sys.stdin); print([a["browser_download_url"] for a in d["assets"] if a["name"]=="xcodegen.zip"][0])')
+            echo "[tool] xcodegen <- $URL"
             curl -fL --retry 3 -o /tmp/xcodegen.zip "$URL"
             rm -rf /tmp/xcodegen && unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
             XCBIN=$(find /tmp/xcodegen -type f -name xcodegen | head -1)
-            test -n "$XCBIN" && chmod +x "$XCBIN"
-            echo "$(dirname "$XCBIN")" >> "$GITHUB_PATH"
+            test -n "$XCBIN"
+            chmod +x "$XCBIN"
+            EXTRA_PATH="$(dirname "$XCBIN"):$EXTRA_PATH"
           fi
           # meson：pip venv
           if ! command -v meson >/dev/null 2>&1; then
             python3 -m venv /tmp/meson-venv
             /tmp/meson-venv/bin/pip install -q meson
-            for b in meson meson.py mesonbuild; do
-              [ -e "/tmp/meson-venv/bin/$b" ] && ln -sf "/tmp/meson-venv/bin/$b" "$HOME/bin/$b"
-            done
-            echo "$HOME/bin" >> "$GITHUB_PATH"
+            ln -sf /tmp/meson-venv/bin/meson "$HOME/bin/meson"
+            EXTRA_PATH="/tmp/meson-venv/bin:$EXTRA_PATH"
           fi
-          export PATH="$HOME/bin:$PATH"
+          export PATH="$EXTRA_PATH:$PATH"
+          echo "$EXTRA_PATH" >> "$GITHUB_PATH"
           command -v xcodegen
+          xcodegen --version
           command -v meson
+          meson --version
           command -v ninja
           command -v pkg-config
           command -v make
