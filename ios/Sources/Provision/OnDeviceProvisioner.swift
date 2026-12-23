@@ -817,7 +817,7 @@ final class IsoImage {
             left -= UInt64(n)
             if done >= nextLog || left == 0 {
                 // 刷新脏页并记录内存水位；每 128MiB 一条，崩溃前最后一行即精确水位。
-                fdatasync(outFD)
+                fsync(outFD)
                 WinLog.info("IO", "copy \(dst.lastPathComponent) \(String(format: "%.1f", Double(done) / 1_048_576))/\(String(format: "%.1f", Double(wim.bytes) / 1_048_576)) MiB \(WinLog.memorySummary)")
                 nextLog = done + (128 << 20)
             }
