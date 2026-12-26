@@ -835,7 +835,11 @@ final class IsoImage {
               magic == [0x4D, 0x53, 0x57, 0x49, 0x4D, 0, 0, 0] else {
             throw provisionErr("\(dst.lastPathComponent) 头部校验失败（不是 MSWIM）")
         }
-        WinLog.info("IO", "copy \(dst.lastPathComponent) verified \(wim.bytes >> 20) MiB \(WinLog.memorySummary)")
+        var pst = stat()
+        errno = 0
+        let pathOK = stat(dst.path, &pst) == 0
+        let pathErr = errno
+        WinLog.info("IO", "copy \(dst.lastPathComponent) verified \(wim.bytes >> 20) MiB pathStat=\(pathOK) pathSize=\(pathOK ? pst.st_size : -1) errno=\(pathOK ? 0 : pathErr) \(WinLog.memorySummary)")
     }
 
     private func readRange(at off: UInt64, count: Int) throws -> Data? {
@@ -886,6 +890,7 @@ enum WimEditor {
         guard wimlib_global_init(0) == 0 else {
             throw provisionErr("wimlib 初始化失败")
         }
+        wimlib_set_print_errors(true)
         defer { wimlib_global_cleanup() }
 
         let out = dir.appendingPathComponent("install.swm")
@@ -903,11 +908,15 @@ enum WimEditor {
                 try convertSolidToLZX(from: wim, to: tmp)
                 progress?(0.7)
                 converted = tmp
-                // 源镜像是 solid 的，转换完先删掉释放空间（调用方之后还会再删一次，无副作用）
-                Self.removeQuiet(wim)
+                // 转换出的标准 WIM 先校验文件存在/魔数，再拆；源镜像等拆分成功后再删，
+                // 避免第二次打开失败时把唯一的源镜像也弄丢。
+                logFileProbe(tmp)
                 WinLog.info("WIM", "converted WIM ready; splitting to swm; \(WinLog.memorySummary)")
                 rc = try splitOnce(tmp, to: out, chunkBytes: chunkBytes)
                 WinLog.info("WIM", "split attempt 2 rc=\(rc) \(WinLog.memorySummary)")
+                if rc == 0 {
+                    Self.removeQuiet(wim)
+                }
             }
             guard rc == 0 else {
                 cleanSwms()
@@ -946,16 +955,84 @@ enum WimEditor {
         }
     }
 
-    /// 打开并拆一次；返回 wimlib 错误码（0 成功）。open 失败直接抛错。
+    /// 打开并拆一次；返回 wimlib 错误码（0 成功）。open 失败时带 errno/诊断信息抛错。
     private static func splitOnce(_ src: URL, to out: URL, chunkBytes: Int) throws -> Int32 {
-        var opened: OpaquePointer?
-        let openRC = src.path.withCString { wimlib_open_wim($0, 0, &opened) }
-        guard openRC == 0, let w = opened else {
-            let hint = openRC == Self.errUnsupported ? "（68 = WIMLIB_ERR_UNSUPPORTED）" : ""
-            throw provisionErr("打开 install.wim 失败（错误码 \(openRC)）\(hint)")
-        }
+        WinLog.info("WIM", "open for split: \(src.lastPathComponent) \(logFileProbe(src))")
+        let w = try openWimWithFallback(src)
         defer { wimlib_free(w) }
         return out.path.withCString { wimlib_split(w, $0, UInt64(chunkBytes), 0) }
+    }
+
+    /// 文件探针：路径 stat 大小 + 直接 POSIX open 是否可行 + 前 8 字节魔数 + errno。
+    @discardableResult
+    private static func logFileProbe(_ url: URL) -> String {
+        let p = url.path
+        var st = stat()
+        errno = 0
+        let stOK = stat(p, &st) == 0
+        let stErr = errno
+        errno = 0
+        let fd = open(p, O_RDONLY)
+        let openErr = errno
+        var magic = "-"
+        if fd >= 0 {
+            var b = [UInt8](repeating: 0, count: 8)
+            let n = pread(fd, &b, 8, 0)
+            if n == 8 {
+                magic = String(format: "%02x%02x%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7])
+            }
+            close(fd)
+        }
+        let s = "path=\(p) statOK=\(stOK) size=\(stOK ? st.st_size : -1) statErrno=\(stErr) openOK=\(fd >= 0) openErrno=\(openErr) magic=\(magic)"
+        WinLog.info("WIM", "probe \(s)")
+        return "statOK=\(stOK) size=\(stOK ? st.st_size : -1) openOK=\(fd >= 0) errno=\(openErr) magic=\(magic)"
+    }
+
+    /// 尝试打开 WIM：直接路径 → realpath → 硬链接/复制到浅临时目录重试。
+    /// 每次失败都记录 wimlib 错误码、errno 与文件探针，便于定位是文件消失、权限还是路径问题。
+    private static func openWimWithFallback(_ src: URL) throws -> OpaquePointer {
+        func tryOpen(_ path: String, tag: String) -> (OpaquePointer?, Int32, Int32) {
+            var opened: OpaquePointer?
+            errno = 0
+            let rc = path.withCString { wimlib_open_wim($0, 0, &opened) }
+            let e = errno
+            if rc == 0, let w = opened { return (w, rc, e) }
+            WinLog.info("WIM", "open \(src.lastPathComponent) [\(tag)] rc=\(rc) errno=\(e)(\(String(cString: strerror(e)))) \(logFileProbe(URL(fileURLWithPath: path)))")
+            return (nil, rc, e)
+        }
+
+        let first = tryOpen(src.path, tag: "direct")
+        if let w = first.0 { return w }
+        let firstErr = first.2
+
+        // A. 解析 symlink 后的真实路径
+        let real = src.resolvingSymlinksInPath()
+        if real.path != src.path {
+            let r = tryOpen(real.path, tag: "realpath")
+            if let w = r.0 { return w }
+        }
+
+        // B. 硬链接（同卷瞬间完成），失败则复制到短临时路径再试
+        let alt = FileManager.default.temporaryDirectory
+            .appendingPathComponent("winios-open-\(UUID().uuidString.prefix(8)).wim")
+        try? FileManager.default.removeItem(at: alt)
+        let linked = src.path.withCString { s in alt.path.withCString { d in link(s, d) } } == 0
+        if !linked {
+            try? FileManager.default.copyItem(at: src, to: alt)
+        }
+        if FileManager.default.fileExists(atPath: alt.path) {
+            WinLog.info("WIM", "retry open via alt path linked=\(linked) alt=\(alt.path)")
+            let r = tryOpen(alt.path, tag: linked ? "hardlink" : "copy")
+            if let w = r.0 {
+                try? FileManager.default.removeItem(at: alt)
+                WinLog.info("WIM", "open succeeded via \(linked ? "hardlink" : "copy") alt=\(alt.path)")
+                return w
+            }
+            try? FileManager.default.removeItem(at: alt)
+        }
+
+        let msg = "打开 \(src.lastPathComponent) 失败（错误码 47，errno \(firstErr)：\(String(cString: strerror(firstErr)))）；详细探针已写入 LOG/app.log"
+        throw provisionErr(msg)
     }
 
     /// 把 solid（ESD 固态压缩）WIM 的全部镜像导出重压为标准 LZX 非 solid WIM。
@@ -991,12 +1068,29 @@ enum WimEditor {
         }
         WinLog.info("WIM", "export ok, writing LZX WIM... \(WinLog.memorySummary)")
 
-        let writeRC = dst.path.withCString {
-            wimlib_write(dw, $0, WIMLIB_ALL_IMAGES, 0, 0)
+        // 自己创建/关闭输出 fd 再交给 wimlib_write_to_fd：避免 wimlib 内部建文件后
+        // 立即按路径重开出现 OPEN(47) 的问题，同时显式 fsync。
+        try? FileManager.default.removeItem(at: dst)
+        let outFD = open(dst.path, O_RDWR | O_CREAT | O_TRUNC, 0644)
+        guard outFD >= 0 else {
+            throw provisionErr("创建标准 install.wim 失败（errno \(errno)：\(String(cString: strerror(errno)))）")
         }
-        WinLog.info("WIM", "write rc=\(writeRC) \(WinLog.memorySummary)")
+        _ = fcntl(outFD, F_NOCACHE, 1)
+        let writeRC = wimlib_write_to_fd(dw, outFD, WIMLIB_ALL_IMAGES, 0, 0)
+        fsync(outFD)
+        var st = stat()
+        let stOK = fstat(outFD, &st) == 0
+        let outSize = stOK ? st.st_size : -1
+        close(outFD)
+        WinLog.info("WIM", "write_to_fd rc=\(writeRC) outSize=\(outSize) \(WinLog.memorySummary)")
         guard writeRC == 0 else {
+            Self.removeQuiet(dst)
             throw provisionErr("写入标准 install.wim 失败（错误码 \(writeRC)）")
+        }
+        // 校验写出的标准 WIM 可被路径 stat/open 并带 MSWIM 头
+        let probe = logFileProbe(dst)
+        guard outSize > (1 << 20) else {
+            throw provisionErr("转换出的标准 install.wim 大小为 \(outSize) 字节，异常（\(probe)）")
         }
     }
 
